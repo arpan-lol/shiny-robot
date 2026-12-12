@@ -28,14 +28,26 @@ export interface JobPosting {
   cohorts?: string[];
 }
 
-export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; loadMore: true };
+export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; loadMore: true } | { threadId: string; analyse: true } | { threadId: string; rerun: true };
 
-type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable';
+export interface AnalysisEvidence { jobId: string; quote: string }
+export interface AnalysisFinding { label: string; evidence: AnalysisEvidence[] }
+export interface SalaryGroup {
+  currency: string; period: string; postingCount: number; minimum: number; maximum: number; evidence: AnalysisEvidence[];
+}
+export interface MarketAnalysis {
+  postingCount: number; brief: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
+  salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[] };
+  hiringDifficulty?: { status: 'insufficient'; message: string }; markdown?: string; broaderKeywords?: string;
+}
+
+type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable' | 'analysed' | 'analysis_failed';
 
 type EventPayloads = {
   run: { threadId: string };
   questions: { questions: string[] };
   job: JobPosting;
+  analysis: MarketAnalysis;
   end: { status: EndStatus; hasMore: boolean; message?: string };
 };
 
@@ -48,6 +60,7 @@ function parseEvent(name: string, data: string[]): RunEvent | undefined {
     case 'run':
     case 'questions':
     case 'job':
+    case 'analysis':
     case 'end':
       if (data.length) return { name, data: JSON.parse(data.join('\n')) };
       break;

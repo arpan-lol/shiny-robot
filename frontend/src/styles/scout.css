@@ -337,6 +337,37 @@ body {
 .posting-action { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; }
 .posting-action:hover { background: #f4f6fb; }
 
+.analysis-panel {
+  display: grid;
+  gap: clamp(1.25rem, 3vw, 2rem);
+  margin-block-start: 1rem;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: 1.1rem;
+  background: #f8f9fc;
+}
+.analysis-panel > section { display: grid; gap: 0.75rem; }
+.analysis-panel h3 { font-size: 1.05rem; letter-spacing: -0.015em; }
+.analysis-panel h4 { margin: 0; font-size: 0.96rem; }
+.analysis-heading p { margin-block-start: 0.35rem; color: var(--muted); font-size: 0.9rem; }
+.analysis-brief { font-size: 1.02rem; line-height: 1.65; white-space: pre-line; }
+.finding-list, .salary-list, .evidence-list { display: grid; gap: 0.8rem; margin: 0; padding: 0; list-style: none; }
+.finding-list > li, .salary-list > li { display: grid; gap: 0.55rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: 0.85rem; background: var(--surface); }
+.evidence-list { gap: 0.5rem; padding-inline-start: 0.9rem; border-inline-start: 2px solid #d8def0; }
+.evidence-list li { display: grid; gap: 0.15rem; color: #46516a; font-size: 0.9rem; }
+.evidence-list blockquote { margin: 0; line-height: 1.55; }
+.evidence-list a { justify-self: start; color: var(--accent); font-weight: 620; text-decoration: none; }
+.evidence-list a:hover { text-decoration: underline; text-underline-offset: 0.15em; }
+.salary-list > li > span { color: var(--muted); }
+.broader-search { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); }
+.analysis-panel > .broader-search { display: flex; }
+.broader-search p { flex: 1 1 20rem; }
+.previous-search { display: grid; gap: 0.8rem; padding: 0.8rem 1rem; border: 1px solid var(--border); border-radius: 0.9rem; background: #f8f9fc; }
+.previous-search-toggle { justify-self: start; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 650; cursor: pointer; }
+.previous-search-content { display: grid; gap: 0.75rem; }
+.previous-search-content[hidden] { display: none; }
+.previous-search-content > .posting-list { margin: 0; }
+
 @media (min-width: 56rem) {
   .scout {
     grid-template-columns: repeat(2, minmax(0, 1fr));
