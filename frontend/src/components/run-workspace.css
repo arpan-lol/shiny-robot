@@ -28,6 +28,7 @@
 .posting-dialog input:focus-visible { outline: 3px solid #6d93ff; outline-offset: 3px; }
 
 .run-workspace {
+  --queue-motion-ms: 420ms;
   min-height: 100svh;
   padding: clamp(1rem, 4vw, 3.75rem) clamp(1rem, 6vw, 6rem) 5rem;
   background: var(--run-ground);
@@ -44,7 +45,7 @@
   font-size: .875rem;
 }
 .run-back-link { display: inline-flex; align-items: center; gap: .4rem; color: var(--run-blue) !important; font-weight: 620; text-decoration: none; }
-.run-back-link svg, .run-chevron, .posting-card-open svg, .view-posting svg, .icon-button svg { width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.run-back-link svg, .run-chevron, .posting-card-arrow, .view-posting svg, .icon-button svg { width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 
 .run-detail-grid { max-width: 78rem; margin: 0 auto; }
 .run-brief { min-width: 0; }
@@ -72,18 +73,17 @@
 .run-postings-heading { display: flex; justify-content: space-between; align-items: end; gap: 1rem; }
 .run-postings-heading h2 { font-size: 1.1rem; font-weight: 660; letter-spacing: -.025em; }
 .run-postings-heading p { margin-top: .2rem; color: var(--run-muted); font-size: .82rem; }
-.posting-queue { --queue-motion-ms: 420ms; position: relative; display: flex; width: 100%; align-items: stretch; gap: .75rem; padding: 1.35rem 0 1.5rem; overflow: hidden; }
-.posting-queue-card { display: flex; flex: 1 1 12rem; min-width: 0; max-width: 18rem; flex-direction: column; min-height: 13rem; padding: 1rem; overflow: hidden; border: 1px solid #dce3ef; border-radius: .75rem; background: var(--run-paper); color: var(--run-ink); text-align: left; cursor: pointer; animation: queue-arrive 420ms ease-out both; }
+.posting-queue { position: relative; display: flex; width: 100%; align-items: stretch; gap: .75rem; padding: 1.35rem 0 1.5rem; overflow: hidden; }
+.posting-queue-card { display: flex; flex: 1 1 12rem; min-width: 0; max-width: 18rem; flex-direction: column; min-height: 13rem; padding: 1rem; overflow: hidden; border: 1px solid #dce3ef; border-radius: .75rem; background: var(--run-paper); color: var(--run-ink); text-align: left; cursor: pointer; animation: queue-arrive var(--queue-motion-ms) ease-out both; }
 .posting-queue-card:hover, .posting-queue-card:focus-visible { border-color: #9bb1ee; }
-.posting-queue-more { flex: 0 0 auto; align-self: stretch; padding: 0 .8rem; border: 1px solid #dce3ef; border-radius: .75rem; background: #fff; color: var(--run-blue); font-size: var(--run-title-size); font-weight: 680; letter-spacing: -.055em; line-height: 1; cursor: pointer; animation: queue-arrive 420ms ease-out both; }
+.run-workspace .posting-queue-more { flex: 0 0 auto; align-self: stretch; padding: 0 .8rem; border: 0; border-radius: 0; background: transparent; color: var(--run-blue); font-size: var(--run-title-size); font-weight: 680; letter-spacing: -.055em; line-height: 1; cursor: pointer; animation: queue-arrive var(--queue-motion-ms) ease-out both; }
 .posting-card-topline { color: var(--run-muted); font-size: .68rem; }
 .posting-card-title { margin-top: 1.2rem; font-size: 1.04rem; font-weight: 670; letter-spacing: -.025em; line-height: 1.3; }
 .posting-card-employer { display: flex; align-items: center; gap: .65rem; margin-top: auto; padding-top: 1rem; font-size: .82rem; font-weight: 620; }
+.posting-card-arrow { flex: 0 0 auto; margin-left: auto; color: var(--run-muted); }
 .posting-card-employer small { display: block; margin-top: .1rem; color: var(--run-muted); font-size: .73rem; font-weight: 450; }
 .employer-mark { display: inline-grid; width: 2.15rem; aspect-ratio: 1; flex: 0 0 auto; place-items: center; overflow: hidden; border: 1px solid #dce3ef; border-radius: .68rem; background: #f1f4fa; color: #41516e; font-size: .72rem; font-weight: 700; }
 .employer-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.posting-card-open { display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; padding-top: .72rem; border-top: 1px solid #edf0f5; color: var(--run-blue); font-size: .76rem; font-weight: 640; }
-.posting-card-open svg { width: 1rem; height: 1rem; }
 .run-postings-empty, .run-history-empty { padding: 1rem 0; color: var(--run-muted); font-size: .9rem; }
 
 .posting-dialog { position: fixed; inset: 50% auto auto 50%; width: min(74rem, calc(100vw - 2rem)); max-width: none; max-height: min(88svh, 56rem); margin: 0; padding: 0; overflow: auto; border: 1px solid #dce3ef; border-radius: 1.1rem; background: #fff; transform: translate(-50%, -50%); }
@@ -95,6 +95,7 @@
 .posting-dialog-body { padding: clamp(1.25rem, 4vw, 2.8rem); }
 .posting-dialog-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 .posting-dialog-card { display: flex; flex-direction: column; min-width: 0; gap: .85rem; padding: 1rem; border: 1px solid var(--run-line); border-radius: 1rem; scroll-margin-block-start: 5rem; }
+.posting-dialog-card:focus { outline: 3px solid #6d93ff; outline-offset: 3px; }
 .posting-dialog-card-head { display: flex; align-items: flex-start; gap: .75rem; }
 .posting-dialog-card-head h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .posting-dialog-card-head p, .posting-dialog-card-foot { color: var(--run-muted); font-size: .83rem; }
@@ -104,8 +105,8 @@
 .run-report { max-width: 78rem; margin: clamp(2.5rem, 6vw, 5rem) auto 0; padding-top: 1.5rem; border-top: 1px solid var(--run-line); }
 .run-report-heading { display: flex; align-items: center; gap: .55rem; }
 .run-report-heading h2 { font-size: 1.25rem; font-weight: 670; letter-spacing: -.03em; }
-.markdown-copy { display: inline-grid; width: 2rem; aspect-ratio: 1; place-items: center; border: 1px solid transparent; border-radius: .4rem; background: transparent; color: var(--run-muted); cursor: pointer; }
-.markdown-copy:hover { border-color: var(--run-line); color: var(--run-blue); }
+.run-workspace .markdown-copy { display: inline-grid; width: 2rem; aspect-ratio: 1; place-items: center; border: 1px solid transparent; border-radius: .4rem; background: transparent; color: var(--run-muted); cursor: pointer; }
+.run-workspace .markdown-copy:hover { border-color: var(--run-line); background: transparent; color: var(--run-muted); }
 .markdown-copy svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
 .copy-status { color: var(--run-muted); font-size: .78rem; }
 .run-report-brief { max-width: 70ch; margin-top: .75rem !important; }

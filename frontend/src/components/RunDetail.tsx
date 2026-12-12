@@ -59,10 +59,17 @@ function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting
   const dialog = useRef<HTMLDialogElement>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (selectedId && dialog.current) {
-      if (!dialog.current.open) dialog.current.showModal();
-      document.getElementById(`source-${selectedId}`)?.scrollIntoView({ block: 'nearest' });
+      const wasClosed = !dialog.current.open;
+      if (wasClosed) dialog.current.showModal();
+      const selected = dialog.current.querySelector<HTMLElement>(`#source-${CSS.escape(selectedId)}`);
+      selected?.scrollIntoView({ block: 'nearest' });
+      selected?.focus({ preventScroll: true });
+      if (wasClosed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const duration = Number.parseFloat(getComputedStyle(dialog.current).getPropertyValue('--queue-motion-ms'));
+        dialog.current.animate([{ opacity: 0, scale: '.985' }, { opacity: 1, scale: '1' }], { duration, easing: 'ease-out' });
+      }
     }
     else if (dialog.current?.open) dialog.current.close();
     return () => { if (dialog.current?.open) dialog.current.close(); };
@@ -83,7 +90,7 @@ function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting
       <div className="posting-dialog-grid">{postings.map((posting) => {
         const href = safeHref(posting.url);
         const expanded = expandedIds.has(posting.id);
-        return <article className="posting-dialog-card" key={posting.id} id={`source-${posting.id}`}>
+        return <article className="posting-dialog-card" key={posting.id} id={`source-${posting.id}`} tabIndex={-1}>
           <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{posting.title}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
           {posting.description && <div className="posting-dialog-card-copy"><p className={expanded ? '' : 'is-clamped'}>{posting.description}</p>
             <button type="button" className="text-action" aria-expanded={expanded} onClick={() => setExpandedIds((ids) => { const next = new Set(ids); if (next.has(posting.id)) next.delete(posting.id); else next.add(posting.id); return next; })}>{expanded ? 'Read less' : 'Read more'}</button>
@@ -239,13 +246,12 @@ export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening
     </div>
 
     <section className="run-postings" aria-labelledby="run-postings-title">
-      <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2><p>{visiblePostings.length} found so far</p></div></div>
+      <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2></div></div>
       {run.postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings">
-        {queuePostings.map((posting, index) => <button className="posting-queue-card" type="button" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id} onClick={() => setSelectedId(posting.id)} aria-label={`Open ${posting.title} at ${posting.employer}`}>
+        {queuePostings.map((posting) => <button className="posting-queue-card" type="button" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id} onClick={() => setSelectedId(posting.id)} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}>
           <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
           <span className="posting-card-title">{posting.title}</span>
-          <span className="posting-card-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span></span>
-          <span className="posting-card-open">Read posting <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
+          <span className="posting-card-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
         </button>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => setSelectedId(visiblePostings[0]?.id ?? null)} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
