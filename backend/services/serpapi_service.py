@@ -128,5 +128,6 @@ def _job_from_row(value: object) -> Job | None:
         location=_text(row.get("location")),
         description=_text(row.get("description")),
         source=_text(row.get("via")) or "Google Jobs",
+        logo=_link(row.get("thumbnail")),
         url=url or _link(row.get("share_link")),
     )

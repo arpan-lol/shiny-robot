@@ -75,6 +75,7 @@ class Job(BaseModel):
     id: NonBlank
     title: NonBlank
     source: str | None = None
+    logo: str | None = None
     company: str | None = None
     location: str | None = None
     url: str | None = None
