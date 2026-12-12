@@ -8,6 +8,7 @@ from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 
 from backend.services.job_source import JobPage, JobSourceError, JobSourceUnavailable
+from backend.services.trace_service import trace_event, trace_is_active
 from backend.types.retrieval import Cohort, Job
 
 # Country codes published at https://serpapi.com/google-jobs-countries.
@@ -37,7 +38,7 @@ class SerpApiClient:
         }
         if cursor:
             params["next_page_token"] = cursor
-        document = await asyncio.to_thread(_get_json, params)
+        document = await _get_json(params)
         rows = document.get("jobs_results")
         if rows is None and _object(document.get("search_metadata")).get("status") == "Success":
             rows = []
@@ -50,26 +51,45 @@ class SerpApiClient:
         return JobPage(jobs, len(rows) - len(jobs), next_cursor)
 
 
-def _get_json(params: dict[str, str]) -> dict:
-    connection = HTTPSConnection("serpapi.com")
+async def _get_json(params: dict[str, str]) -> dict:
+    headers = {"Accept": "application/json"}
+    path = "/search.json?" + urlencode(params)
+    await trace_event("serpapi.request", {"method": "GET", "url": f"https://serpapi.com{path}", "headers": headers})
     try:
-        connection.request("GET", "/search.json?" + urlencode(params), headers={"Accept": "application/json"})
-        response = connection.getresponse()
-        if response.status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+        status, response_headers, body = await asyncio.to_thread(_get_response, path, headers, trace_is_active())
+        await trace_event("serpapi.response", {"status": status, "headers": response_headers, "body": body})
+        if status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
             raise JobSourceUnavailable("SerpApi rejected the configured key.")
-        if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+        if status == HTTPStatus.TOO_MANY_REQUESTS:
             raise JobSourceUnavailable("SerpApi reports a rate or quota limit. Check the free-plan dashboard.")
-        if response.status != HTTPStatus.OK:
-            raise JobSourceError(f"SerpApi returned HTTP {response.status}.")
-        document = json.loads(response.read())
-    except (HTTPException, OSError, ValueError):
+        if status != HTTPStatus.OK:
+            raise JobSourceError(f"SerpApi returned HTTP {status}.")
+        if isinstance(body, Exception):
+            raise body
+        document = json.loads(body)
+    except (HTTPException, OSError, ValueError) as error:
+        await trace_event("serpapi.error", error)
         raise JobSourceError("The SerpApi response could not be read.") from None
-    finally:
-        connection.close()
 
     if not isinstance(document, dict) or _object(document.get("search_metadata")).get("status") == "Error":
         raise JobSourceError("SerpApi could not complete the search.")
     return document
+
+
+def _get_response(path: str, headers: dict[str, str], capture_errors: bool) -> tuple[int, dict[str, str], bytes | Exception]:
+    connection = HTTPSConnection("serpapi.com")
+    try:
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        body = b""
+        if response.status == HTTPStatus.OK or capture_errors:
+            try:
+                body = response.read()
+            except (HTTPException, OSError, ValueError) as error:
+                return response.status, dict(response.getheaders()), error
+        return response.status, dict(response.getheaders()), body
+    finally:
+        connection.close()
 
 
 def _object(value: object) -> dict:

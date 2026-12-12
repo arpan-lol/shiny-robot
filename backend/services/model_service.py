@@ -3,11 +3,34 @@
 import os
 from urllib.parse import urlsplit
 
+from httpx2 import AsyncClient, Request, Response
 from langchain_openai import ChatOpenAI
+from openai import DefaultAsyncHttpxClient
 from pydantic import SecretStr
 
+from backend.services.trace_service import trace_event, trace_is_active
 
-def configured_search_model() -> ChatOpenAI | None:
+
+async def _trace_azure_request(request: Request) -> None:
+    if trace_is_active():
+        await trace_event("azure.request", {
+            "method": request.method,
+            "url": str(request.url),
+            "headers": dict(request.headers),
+            "body": await request.aread(),
+        })
+
+
+async def _trace_azure_response(response: Response) -> None:
+    if trace_is_active():
+        await trace_event("azure.response", {
+            "status": response.status_code,
+            "headers": dict(response.headers),
+            "body": await response.aread(),
+        })
+
+
+def configured_search_model(*, trace_enabled: bool = False) -> ChatOpenAI | None:
     deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT", "").strip()
     base_url = os.getenv("AZURE_OPENAI_BASE_URL", "").strip()
     api_key = os.getenv("AZURE_OPENAI_API_KEY", "").strip()
@@ -24,10 +47,23 @@ def configured_search_model() -> ChatOpenAI | None:
     ):
         return None
 
+    if trace_enabled:
+        hooks = {"request": [_trace_azure_request], "response": [_trace_azure_response]}
+        proxy = os.getenv("OPENAI_PROXY")
+        # Match the existing LangChain client's timeout behavior for each path.
+        client = (
+            AsyncClient(proxy=proxy, event_hooks=hooks) if proxy
+            else DefaultAsyncHttpxClient(timeout=None, event_hooks=hooks)
+        )
+        trace_options = {"http_async_client": client, "openai_proxy": ""}
+    else:
+        trace_options = {}
+
     return ChatOpenAI(
         model=deployment,
         base_url=base_url,
         api_key=SecretStr(api_key),
         use_responses_api=True,
         store=False,
+        **trace_options,
     )

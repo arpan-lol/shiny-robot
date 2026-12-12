@@ -3,11 +3,11 @@
 from typing import Annotated, Literal, NotRequired, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CountryCode = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z]{2}$")]
-Status = Literal["retrieved", "empty", "failed", "unavailable"]
+Status = Literal["retrieved", "empty", "failed", "unavailable", "analysed", "analysis_failed"]
 
 
 class SearchPlace(BaseModel):
@@ -45,6 +45,23 @@ class LoadMore(BaseModel):
     load_more: Literal[True] = Field(alias="loadMore")
 
 
+class AnalyseRetrieval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID = Field(alias="threadId")
+    analyse: Literal[True]
+
+
+class RerunRetrieval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID = Field(alias="threadId")
+    rerun: Literal[True]
+
+
+RetrievalRequest = StartRetrieval | AnswerQuestions | LoadMore | AnalyseRetrieval | RerunRetrieval
+
+
 class SearchKeywords(BaseModel):
     keywords: NonBlank = Field(description="Search keywords for the requested role.")
 
@@ -69,6 +86,56 @@ class Job(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     cohorts: list[str] = Field(default_factory=list)
+
+
+class JobEvidence(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    job_id: NonBlank = Field(alias="jobId")
+    # Preserve the quoted text verbatim for source verification.
+    quote: str = Field(min_length=1)
+
+
+class Finding(BaseModel):
+    label: NonBlank
+    evidence: list[JobEvidence] = Field(min_length=1)
+
+
+PayPeriod = Literal["hour", "day", "week", "month", "year"]
+
+
+class SalaryGroup(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True, allow_inf_nan=False)
+
+    currency: NonBlank
+    period: PayPeriod
+    posting_count: int = Field(alias="postingCount")
+    minimum: PositiveFloat
+    maximum: PositiveFloat
+    evidence: list[JobEvidence]
+
+
+class SalaryBrief(BaseModel):
+    status: Literal["comparable", "insufficient"]
+    groups: list[SalaryGroup]
+
+
+class HiringDifficulty(BaseModel):
+    status: Literal["insufficient"] = "insufficient"
+    message: NonBlank
+
+
+class AnalysisBrief(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    posting_count: int = Field(alias="postingCount")
+    brief: NonBlank
+    skills: list[Finding]
+    hiring_patterns: list[Finding] = Field(alias="hiringPatterns")
+    salary: SalaryBrief
+    hiring_difficulty: HiringDifficulty = Field(alias="hiringDifficulty")
+    broader_keywords: NonBlank | None = Field(default=None, alias="broaderKeywords")
+    markdown: str
 
 
 class Cohort(TypedDict):
@@ -99,3 +166,6 @@ class RetrievalState(TypedDict, total=False):
     cohorts: list[Cohort]
     jobs: dict[str, dict]
     outcome: Outcome
+    action: Literal["search", "analyse"]
+    analysis: dict | None
+    analysis_error: str | None

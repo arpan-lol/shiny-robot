@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from typing import Literal
 from uuid import uuid4
 
@@ -15,13 +15,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
+from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.job_source import JobSource, JobSourceError, JobSourceUnavailable
+from backend.services.trace_service import TraceStore, trace_event
 from backend.types.retrieval import (
+    AnalyseRetrieval,
     AnswerQuestions,
     Cohort,
     LoadMore,
     NonBlank,
     Outcome,
+    RerunRetrieval,
+    RetrievalRequest,
     RetrievalState,
     SearchKeywords,
     SearchPlace,
@@ -147,6 +152,7 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
             "jobs": jobs,
             "questions": [],
             "outcome": outcome,
+            "analysis": None if jobs != state.get("jobs", {}) else state.get("analysis"),
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
@@ -189,20 +195,26 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
             "intake": intake,
             "clarifications": state.get("history", []),
         }
+        await trace_event("search.input", payload)
         try:
             decision = await model.bind_tools(list(choices.values()), tool_choice="required").ainvoke(
                 [("system", SEARCH_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
             )
         except Exception as error:
+            await trace_event("search.error", error)
             if getattr(error, "status_code", None) in {401, 403, 404}:
                 return {"questions": [], "outcome": _outcome("unavailable", message="Azure rejected the configured search model or credentials.")}
             return {"questions": [], "outcome": _outcome("failed", message="The planning request to Azure failed.")}
 
         try:
+            await trace_event("agent.decision", decision)
             (call,) = decision.tool_calls
+            await trace_event("tool.call", call)
             action = choices[call["name"]]
             result = await action.ainvoke(call["args"])
-        except (AttributeError, KeyError, OverflowError, ValidationError, ValueError):
+            await trace_event("tool.result", result)
+        except (AttributeError, KeyError, OverflowError, ValidationError, ValueError) as error:
+            await trace_event("tool.error", error)
             return {"questions": [], "outcome": _outcome("failed", message="The model did not return a usable search decision.")}
 
         if action is request_clarification:
@@ -222,47 +234,95 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
     def after_search(state: RetrievalState) -> Literal["Ask", "__end__"]:
         return "Ask" if state.get("questions") else END
 
+    async def analyse(state: RetrievalState) -> RetrievalState:
+        if state.get("analysis") is not None:
+            await trace_event("analysis.reused", {"postingCount": len(state["jobs"])})
+            return {"analysis_error": None}
+        if model is None:
+            return {"analysis_error": "The Azure analysis model has not been configured."}
+        try:
+            brief = await analyse_postings(model, state)
+        except AnalysisError as error:
+            return {"analysis_error": str(error)}
+        result = brief.model_dump(mode="json", by_alias=True, exclude_none=True)
+        await trace_event("analysis.result", result)
+        return {"analysis": result, "analysis_error": None}
+
+    def next_action(state: RetrievalState) -> Literal["Search", "Analyse"]:
+        return "Analyse" if state.get("action") == "analyse" else "Search"
+
     return (
         StateGraph(RetrievalState)
         .add_node("Search", search)
         .add_node("Ask", ask)
-        .add_edge(START, "Search")
+        .add_node("Analyse", analyse)
+        .add_conditional_edges(START, next_action)
         .add_conditional_edges("Search", after_search)
         .add_edge("Ask", "Search")
+        .add_edge("Analyse", END)
         .compile(checkpointer=InMemorySaver())
     )
 
 
 class RetrievalService:
-    def __init__(self, model: BaseChatModel | None, source: JobSource | None):
+    def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None):
         self._graph = _build_graph(model, source)
+        self._trace_store = trace_store
         self._running: set[str] = set()
 
-    async def stream(self, request: StartRetrieval | AnswerQuestions | LoadMore) -> AsyncGenerator[tuple[str, dict], None]:
-        thread_id = str(uuid4() if isinstance(request, StartRetrieval) else request.thread_id)
+    async def stream(
+        self, request: RetrievalRequest, raw_request: dict | None = None
+    ) -> AsyncGenerator[tuple[str, dict], None]:
+        thread_id = str(uuid4() if isinstance(request, (StartRetrieval, RerunRetrieval)) else request.thread_id)
+        trace = self._trace_store.run(thread_id, request, raw_request=raw_request) if self._trace_store else nullcontext()
+        async with trace:
+            async with aclosing(self._stream(request, thread_id)) as events:
+                async for name, payload in events:
+                    await trace_event("sse.event", {"event": name, "data": payload})
+                    yield name, payload
+
+    async def _stream(self, request: RetrievalRequest, thread_id: str) -> AsyncGenerator[tuple[str, dict], None]:
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
-        if thread_id in self._running:
+        locked_threads = {thread_id}
+        if isinstance(request, RerunRetrieval):
+            locked_threads.add(str(request.thread_id))
+        if self._running & locked_threads:
             yield "end", _outcome("failed", message="This search is already in progress.")
             return
 
-        self._running.add(thread_id)
+        self._running.update(locked_threads)
         try:
             if isinstance(request, StartRetrieval):
-                graph_input = {"request": request.model_dump(mode="json", by_alias=True, exclude_none=True)}
+                graph_input = {
+                    "action": "search",
+                    "request": request.model_dump(mode="json", by_alias=True, exclude_none=True),
+                }
             else:
-                snapshot = await self._graph.aget_state(config)
+                previous_config: RunnableConfig = {"configurable": {"thread_id": str(request.thread_id)}}
+                snapshot = await self._graph.aget_state(previous_config)
+                state: RetrievalState = snapshot.values
                 if isinstance(request, AnswerQuestions) and snapshot.interrupts:
                     graph_input = Command(resume=request.answer)
-                elif isinstance(request, LoadMore) and snapshot.values.get("outcome", {}).get("hasMore"):
-                    # An empty update restarts Search on the same thread with its saved plan.
-                    graph_input = {}
+                elif isinstance(request, LoadMore) and state.get("outcome", {}).get("hasMore"):
+                    graph_input = {"action": "search"}
+                elif isinstance(request, AnalyseRetrieval) and state.get("jobs") and not snapshot.interrupts:
+                    graph_input = {"action": "analyse"}
+                elif isinstance(request, RerunRetrieval) and (keywords := (state.get("analysis") or {}).get("broaderKeywords")):
+                    await trace_event("rerun.approved", {"parentThreadId": str(request.thread_id), "keywords": keywords})
+                    graph_input = {
+                        "action": "search",
+                        "request": state["request"],
+                        "history": state.get("history", []),
+                        "search_keywords": keywords,
+                        "cohorts": [{**cohort, "cursor": None, "has_more": True} for cohort in state["cohorts"]],
+                    }
                 else:
                     yield "end", _outcome("failed", message="This action is unavailable for the current search.")
                     return
 
             yield "run", {"threadId": thread_id}
             questions = None
-            outcome = None
+            values: RetrievalState = {}
             graph_stream = self._graph.astream(graph_input, config, stream_mode=["custom", "values"], version="v2")
             async with aclosing(graph_stream):
                 async for chunk in graph_stream:
@@ -272,11 +332,22 @@ class RetrievalService:
                         interruptions = chunk.get("interrupts", ())
                         if interruptions:
                             questions = interruptions[0].value
-                        outcome = chunk["data"].get("outcome")
+                        values = chunk["data"]
 
             if questions:
                 yield "questions", questions
+            elif isinstance(request, AnalyseRetrieval):
+                has_more = values.get("outcome", {}).get("hasMore", False)
+                if brief := values.get("analysis"):
+                    yield "analysis", brief
+                    yield "end", _outcome("analysed", has_more)
+                else:
+                    yield "end", _outcome(
+                        "analysis_failed",
+                        has_more,
+                        values.get("analysis_error") or "The analysis stopped before completing.",
+                    )
             else:
-                yield "end", outcome or _outcome("failed", message="The search stopped before completing.")
+                yield "end", values.get("outcome") or _outcome("failed", message="The search stopped before completing.")
         finally:
-            self._running.remove(thread_id)
+            self._running.difference_update(locked_threads)

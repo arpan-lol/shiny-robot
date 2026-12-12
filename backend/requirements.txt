@@ -1,7 +1,10 @@
 fastapi>=0.135.0
+httpx2
 langchain-core
 langchain-openai
 langgraph>=1.1
+openai
+psycopg[binary]
 pydantic
 python-dotenv
 uvicorn
