@@ -24,7 +24,7 @@ export function mapPath(boundaries: Boundaries): Path2D {
 }
 
 function worldScale(size: Size): number {
-  return Math.min(size.width / (WORLD[2] - WORLD[0]), size.height / (WORLD[3] - WORLD[1]));
+  return size.height / (WORLD[3] - WORLD[1]);
 }
 
 function clamp(value: number, min: number, max: number): number {
