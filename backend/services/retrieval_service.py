@@ -111,6 +111,7 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
         for cohort in active_cohorts:
             if not cohort["has_more"]:
                 continue
+            writer({"activity": {"phase": "searching", "message": f"Searching {cohort['label']}."}})
             try:
                 page = await source.page(keywords, cohort)
             except JobSourceUnavailable as error:
@@ -241,7 +242,10 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
         if model is None:
             return {"analysis_error": "The Azure analysis model has not been configured."}
         try:
-            brief = await analyse_postings(model, state)
+            writer = get_stream_writer()
+            brief = await analyse_postings(model, state, on_summarizing=lambda: writer({
+                "activity": {"phase": "summarizing", "message": "Writing the market brief."},
+            }))
         except AnalysisError as error:
             return {"analysis_error": str(error)}
         result = brief.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -271,9 +275,13 @@ class RetrievalService:
         self._running: set[str] = set()
 
     async def stream(
-        self, request: RetrievalRequest, raw_request: dict | None = None
+        self, request: RetrievalRequest, raw_request: dict | None = None, *, new_thread_id: str | None = None
     ) -> AsyncGenerator[tuple[str, dict], None]:
-        thread_id = str(uuid4() if isinstance(request, (StartRetrieval, RerunRetrieval)) else request.thread_id)
+        thread_id = (
+            new_thread_id or str(uuid4())
+            if isinstance(request, (StartRetrieval, RerunRetrieval))
+            else str(request.thread_id)
+        )
         trace = self._trace_store.run(thread_id, request, raw_request=raw_request) if self._trace_store else nullcontext()
         async with trace:
             async with aclosing(self._stream(request, thread_id)) as events:
@@ -327,7 +335,10 @@ class RetrievalService:
             async with aclosing(graph_stream):
                 async for chunk in graph_stream:
                     if chunk["type"] == "custom":
-                        yield "job", chunk["data"]
+                        if activity := chunk["data"].get("activity"):
+                            yield "activity", activity
+                        else:
+                            yield "job", chunk["data"]
                     else:
                         interruptions = chunk.get("interrupts", ())
                         if interruptions:
@@ -348,6 +359,14 @@ class RetrievalService:
                         values.get("analysis_error") or "The analysis stopped before completing.",
                     )
             else:
+                if values.get("search_keywords"):
+                    yield "market", {
+                        "keywords": values["search_keywords"],
+                        "locations": [
+                            cohort["location"] or cohort["country"].upper()
+                            for cohort in values.get("cohorts", [])
+                        ],
+                    }
                 yield "end", values.get("outcome") or _outcome("failed", message="The search stopped before completing.")
         finally:
             self._running.difference_update(locked_threads)

@@ -136,6 +136,9 @@ class TraceStore:
                 (run_id, thread_id, event, Json(payload)),
             )
 
+    def redact(self, value: object) -> object:
+        return self._redact(value)
+
     def _redact(self, value: object) -> object:
         if isinstance(value, BaseModel):
             return self._redact(value.model_dump(mode="json", by_alias=True))
