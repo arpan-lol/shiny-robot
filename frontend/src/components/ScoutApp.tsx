@@ -33,7 +33,7 @@ function PostingRow({ job }: { job: JobPosting }) {
       <article>
         <header className="posting-cover">
           <h3>{href ? <a href={href}>{job.title}</a> : job.title}</h3>
-          <a className="posting-attribution" href="https://www.adzuna.co.uk/">Adzuna</a>
+          {job.source && <span className="posting-source">{job.source}</span>}
           {meta && <p className="posting-meta">{meta}</p>}
         </header>
         {salaryRange && job.salaryPredicted === false && (

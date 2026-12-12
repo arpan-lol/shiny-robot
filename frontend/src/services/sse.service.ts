@@ -12,6 +12,7 @@ export interface ScoutIntake {
 }
 
 export interface JobPosting {
+  source?: string;
   id: string;
   title: string;
   company?: string | null;

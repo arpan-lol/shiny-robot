@@ -3,22 +3,19 @@
 from typing import Annotated, Literal, NotRequired, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CountryCode = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z]{2}$")]
 Status = Literal["retrieved", "empty", "failed", "unavailable"]
 
 
-class NearbyCity(BaseModel):
-    id: int
+class SearchPlace(BaseModel):
+    id: str | int
+    kind: Literal["city", "state"]
     name: NonBlank
     country: CountryCode
-    region: str
-    latitude: float
-    longitude: float
-    population: int
-    distance_km: float = Field(alias="distanceKm")
+    region: str | None = None
 
 
 class StartRetrieval(BaseModel):
@@ -31,10 +28,7 @@ class StartRetrieval(BaseModel):
     seniority: NonBlank | None = None
     work_arrangement: NonBlank | None = Field(default=None, alias="workArrangement")
     currency: NonBlank | None = None
-    radius_km: PositiveInt | None = Field(default=None, alias="radiusKm")
-    latitude: float | None = None
-    longitude: float | None = None
-    nearby_cities: list[NearbyCity] = Field(default_factory=list, alias="nearbyCities")
+    places: list[SearchPlace] = Field(default_factory=list)
 
 
 class AnswerQuestions(BaseModel):
@@ -51,15 +45,19 @@ class LoadMore(BaseModel):
     load_more: Literal[True] = Field(alias="loadMore")
 
 
-class SearchTerms(BaseModel):
-    keywords: NonBlank = Field(description="Adzuna search keywords for the requested role.")
-    country: CountryCode = Field(description="Adzuna country code, such as gb for the United Kingdom.")
+class SearchKeywords(BaseModel):
+    keywords: NonBlank = Field(description="Search keywords for the requested role.")
+
+
+class SearchTerms(SearchKeywords):
+    country: CountryCode = Field(description="Two-letter country code, such as gb for the United Kingdom.")
     location: NonBlank | None = Field(default=None, description="Requested place name, or null for an explicitly country-wide search.")
 
 
 class Job(BaseModel):
     id: NonBlank
     title: NonBlank
+    source: str | None = None
     company: str | None = None
     location: str | None = None
     url: str | None = None
@@ -75,11 +73,11 @@ class Job(BaseModel):
 
 class Cohort(TypedDict):
     label: str
+    country: str
     location: str | None
-    distance: int | None
-    next_page: int
-    fetched_rows: int
+    kind: Literal["city", "state", "unstructured"]
     has_more: bool
+    cursor: str | None
 
 
 class Outcome(TypedDict):
@@ -97,7 +95,7 @@ class RetrievalState(TypedDict, total=False):
     request: dict
     history: list[Clarification]
     questions: list[str]
-    search_terms: dict
+    search_keywords: str
     cohorts: list[Cohort]
     jobs: dict[str, dict]
     outcome: Outcome

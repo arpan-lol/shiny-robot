@@ -6,9 +6,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from backend.services.adzuna_service import AdzunaClient
 from backend.services.model_service import configured_search_model
 from backend.services.retrieval_service import RetrievalService
+from backend.services.serpapi_service import SerpApiClient
 
 
 async def retrieval_controller() -> RetrievalService:
@@ -19,7 +19,6 @@ async def retrieval_controller() -> RetrievalService:
 @cache
 def _configured_retrieval() -> RetrievalService:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-    app_id = os.getenv("ADZUNA_APP_ID", "").strip()
-    app_key = os.getenv("ADZUNA_APP_KEY", "").strip()
-    adzuna = AdzunaClient(app_id, app_key) if app_id and app_key else None
-    return RetrievalService(configured_search_model(), adzuna)
+    api_key = os.getenv("SERPAPI_API_KEY", "").strip()
+    source = SerpApiClient(api_key) if api_key else None
+    return RetrievalService(configured_search_model(), source)

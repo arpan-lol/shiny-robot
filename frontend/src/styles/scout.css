@@ -275,13 +275,10 @@ body {
   text-underline-offset: 0.18em;
 }
 
-.posting-attribution {
-  display: inline-grid;
-  justify-items: end;
-  align-items: center;
-  min-inline-size: 116px;
-  min-block-size: 23px;
-  font-weight: 650;
+.posting-source {
+  color: var(--muted);
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 
 @media (min-width: 56rem) {
