@@ -21,8 +21,8 @@ function postingLink(url?: string | null) {
 }
 
 function PostingRow({ job }: { job: JobPosting }) {
+  const [descriptionOpen, setDescriptionOpen] = useState(false);
   const href = postingLink(job.url);
-  const meta = [job.company, job.location].filter(Boolean).join(' · ');
   const salary = [job.salaryMin, job.salaryMax]
     .filter((amount): amount is number => amount != null)
     .map((amount) => amount.toLocaleString());
@@ -30,17 +30,30 @@ function PostingRow({ job }: { job: JobPosting }) {
 
   return (
     <li className="posting-row">
-      <article>
+      <article className="posting-card">
         <header className="posting-cover">
-          <h3>{href ? <a href={href}>{job.title}</a> : job.title}</h3>
           {job.source && <span className="posting-source">{job.source}</span>}
-          {meta && <p className="posting-meta">{meta}</p>}
+          <h3>{job.title}</h3>
+          {(job.company || job.location) && <p className="posting-badges" aria-label="Posting details">
+            {job.company && <span className="posting-badge">{job.company}</span>}
+            {job.location && <span className="posting-badge">{job.location}</span>}
+          </p>}
         </header>
         {salaryRange && job.salaryPredicted === false && (
           <p className="posting-meta">Reported salary {salaryRange} (currency and pay period unspecified)</p>
         )}
         {!!job.cohorts?.length && <p className="posting-meta">Search areas: {job.cohorts.join(', ')}</p>}
-        {job.description && <p>{job.description}</p>}
+        {job.description && (
+          <section className="posting-description" aria-label="Posting description">
+            <button type="button" className="posting-toggle" aria-expanded={descriptionOpen}
+              onClick={() => setDescriptionOpen((open) => !open)}>
+              {descriptionOpen ? 'Hide posting details' : 'Read posting details'}
+              <span aria-hidden="true">{descriptionOpen ? '−' : '+'}</span>
+            </button>
+            {descriptionOpen && <p className="posting-excerpt">{job.description}</p>}
+          </section>
+        )}
+        {href && <a className="scout-secondary posting-action" href={href} target="_blank" rel="noreferrer">View original posting <span aria-hidden="true">↗</span></a>}
       </article>
     </li>
   );
@@ -170,11 +183,10 @@ export default function ScoutApp() {
       <section className="scout-intake" aria-labelledby="intake-heading">
         <header className="scout-heading">
           <h1 id="intake-heading">Talent Market Scout</h1>
-          <p>Search live job postings to understand the market for your next hire.</p>
         </header>
         <form onSubmit={start}>
           <fieldset className="intake-fields" disabled={!ready || active !== null}>
-            <legend>All search fields are optional.</legend>
+            <legend className="visually-hidden">Search criteria</legend>
             <label>Hiring request<textarea name="request" /></label>
             <fieldset className="intake-pair" aria-label="Role details">
               <label>Role<input name="role" /></label>
@@ -205,7 +217,7 @@ export default function ScoutApp() {
       </section>
 
       <section className="scout-map" aria-label="Search area">
-        <MarketMap selectedLocations={selectedLocations} />
+        <MarketMap selectedLocations={selectedLocations} onSelectionChange={setSelectedLocations} />
       </section>
 
       {questions.length > 0 && (

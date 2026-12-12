@@ -1,7 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { locationContext, loadMapData, searchLocations, type GeoLocation } from "../lib/geography";
-import { constrainCamera, drawMap, fitCamera, mapPath, moveCamera, selectionBounds, type Basemap, type Boundaries, type Camera, type Point, type Size } from "../lib/market-map";
+import { Map as MapLibreMap, setWorkerUrl, type GeoJSONSource, type MapLayerMouseEvent } from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import "./market-map.css";
+
+setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString());
 
 interface LocationSearchProps {
   query: string;
@@ -169,145 +172,282 @@ export function LocationSearch({ query, onQueryChange, selectedLocations, onSele
   );
 }
 
-function relativePoint(element: HTMLElement, clientX: number, clientY: number): Point {
-  const rect = element.getBoundingClientRect();
-  return { x: clientX - rect.left, y: clientY - rect.top };
+type StateRow = [string, string, string, number, number, [number, number, number, number], string[]];
+type StateShape = number[][][][];
+type FeatureCollection = Parameters<GeoJSONSource["setData"]>[0];
+
+const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const STATE_LAYER = "local-state-fill";
+const CITY_LAYERS = ["label_city", "label_city_capital", "label_town", "label_village"];
+const MAP_PLACEHOLDER: FeatureCollection = { type: "FeatureCollection", features: [] };
+
+function normalized(value: string) {
+  return value.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-function gesture(points: Map<number, Point>) {
-  const [first, second] = points.values();
-  if (!second) return { center: first, span: 0 };
+function placeBounds(locations: GeoLocation[]) {
+  return locations.reduce<[number, number, number, number]>((bounds, place) => {
+    const [west, south, east, north] = place.bounds ?? [place.longitude, place.latitude, place.longitude, place.latitude];
+    return [Math.min(bounds[0], west), Math.min(bounds[1], south), Math.max(bounds[2], east), Math.max(bounds[3], north)];
+  }, [180, 90, -180, -90]);
+}
+
+function selectedCityData(locations: GeoLocation[]): FeatureCollection {
   return {
-    center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
-    span: Math.hypot(first.x - second.x, first.y - second.y),
-  };
+    type: "FeatureCollection",
+    features: locations.filter(({ kind }) => kind === "city").map((place) => ({
+      type: "Feature" as const,
+      properties: { id: place.id },
+      geometry: { type: "Point" as const, coordinates: [place.longitude, place.latitude] as [number, number] },
+    })),
+  } as FeatureCollection;
 }
 
-export function MarketMap({ selectedLocations }: { selectedLocations: GeoLocation[] }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const camera = useRef<Camera | undefined>(undefined);
-  const frame = useRef(0);
-  const pointers = useRef(new Map<number, Point>());
-  const [size, setSize] = useState<Size>({ width: 0, height: 0 });
-  const [world, setWorld] = useState<Basemap>();
+export function MarketMap({
+  selectedLocations,
+  onSelectionChange,
+}: {
+  selectedLocations: GeoLocation[];
+  onSelectionChange: (locations: GeoLocation[]) => void;
+}) {
+  const host = useRef<HTMLElement>(null);
+  const map = useRef<MapLibreMap | undefined>(undefined);
+  const selectedRef = useRef(selectedLocations);
+  const selectionHandler = useRef(onSelectionChange);
+  const stateRows = useRef<StateRow[]>([]);
+  const stateShapes = useRef(new Map<string, Record<string, StateShape>>());
+  const pendingCountries = useRef(new Set<string>());
+  const [mapReady, setMapReady] = useState(false);
   const [mapUnavailable, setMapUnavailable] = useState(false);
-  const [regions, setRegions] = useState(() => new Map<string, Map<string, Path2D>>());
-  const regionRequests = useRef(new Set<string>());
-  const land = useMemo(() => world ? mapPath(world.land) : null, [world]);
+  const [lookupStatus, setLookupStatus] = useState("");
+  const [ambiguous, setAmbiguous] = useState<GeoLocation[]>([]);
+
+  useEffect(() => { selectedRef.current = selectedLocations; }, [selectedLocations]);
+  useEffect(() => { selectionHandler.current = onSelectionChange; }, [onSelectionChange]);
+
+  function stateFeatureCollection(): FeatureCollection {
+    const selected = new Set(selectedRef.current.filter(({ kind }) => kind === "state").map(({ id }) => id));
+    const features = stateRows.current.flatMap(([id, name, country, , , , aliases]) => {
+      const coordinates = stateShapes.current.get(country)?.[id];
+      if (!coordinates) return [];
+      return [{
+        type: "Feature" as const,
+        id,
+        properties: { id, name, country, selected: selected.has(id), aliases },
+        geometry: { type: "MultiPolygon" as const, coordinates },
+      }];
+    });
+    return { type: "FeatureCollection", features } as FeatureCollection;
+  }
+
+  function updateStateLayer() {
+    const source = map.current?.getSource(STATE_LAYER) as GeoJSONSource | undefined;
+    source?.setData(stateFeatureCollection());
+  }
+
+  function loadCountry(country: string) {
+    if (pendingCountries.current.has(country) || stateShapes.current.has(country)) return;
+    pendingCountries.current.add(country);
+    loadMapData<Record<string, StateShape>>(`states/${country}.json.gz`).then((shapes) => {
+      stateShapes.current.set(country, shapes);
+      updateStateLayer();
+    }).catch(() => {
+      pendingCountries.current.delete(country);
+    });
+  }
 
   useEffect(() => {
+    if (!host.current) return;
     let active = true;
-    loadMapData<Basemap>("world.json.gz").then(
-      (data) => { if (active) setWorld(data); },
-      () => { if (active) setMapUnavailable(true); },
-    );
-    return () => { active = false; };
+    const instance = new MapLibreMap({
+      container: host.current,
+      style: STYLE_URL,
+      center: [78.9, 20.6],
+      zoom: 4,
+      transformStyle: (_previous, next) => {
+        delete next.glyphs;
+        for (const layer of next.layers) {
+          if (layer.type === "symbol" && layer.layout) layer.layout["text-font"] = ["Geist", "sans-serif"];
+          if (layer.id === "background" && layer.type === "background") layer.paint = { ...layer.paint, "background-color": "#e6f1f1" };
+          if (layer.id === "water" && layer.type === "fill") layer.paint = { ...layer.paint, "fill-color": "#d7e9eb" };
+          if (layer.id === "landcover_wood" && layer.type === "fill") layer.paint = { ...layer.paint, "fill-color": "#e4eee3" };
+        }
+        return next;
+      },
+    });
+    map.current = instance;
+
+    instance.on("error", ({ error }) => {
+      console.warn("Location map could not load a resource.", error.message);
+      if (active && !instance.isStyleLoaded()) setMapUnavailable(true);
+    });
+    instance.on("load", () => {
+      if (!active) return;
+      setMapReady(true);
+      setMapUnavailable(false);
+      instance.addSource(STATE_LAYER, { type: "geojson", data: MAP_PLACEHOLDER });
+      instance.addLayer({
+        id: STATE_LAYER,
+        type: "fill",
+        source: STATE_LAYER,
+        paint: {
+          "fill-color": ["case", ["get", "selected"], "#98c5c4", "#f7fbf9"],
+          "fill-opacity": ["case", ["get", "selected"], 0.65, 0.12],
+          "fill-outline-color": ["case", ["get", "selected"], "#07515c", "#6c999d"],
+        },
+      }, "boundary_3");
+      instance.addSource("selected-cities", { type: "geojson", data: selectedCityData(selectedRef.current) });
+      instance.addLayer({
+        id: "selected-city-circles",
+        type: "circle",
+        source: "selected-cities",
+        paint: {
+          "circle-radius": 8,
+          "circle-color": "#07515c",
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 2,
+        },
+      });
+      loadMapData<StateRow[]>("states.json.gz").then((rows) => {
+        if (!active) return;
+        stateRows.current = rows;
+        const bounds = selectedRef.current.length ? placeBounds(selectedRef.current) : undefined;
+        if (bounds) instance.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 56 });
+        else loadMapData<{ india: [number, number, number, number] }>("world.json.gz").then(({ india }) => {
+          if (active && !selectedRef.current.length) instance.fitBounds([[india[0], india[1]], [india[2], india[3]]], { padding: 40 });
+        }).catch(() => {});
+        for (const country of new Set(["IN", ...selectedRef.current.map(({ country }) => country)])) loadCountry(country);
+      }).catch(() => {
+        if (active) setMapUnavailable(true);
+      });
+    });
+
+    const resize = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      instance.resize();
+      const height = entry.contentRect.height;
+      if (height > 0) instance.setMinZoom(Math.log2(height / 512));
+    });
+    resize.observe(host.current);
+
+    function select(place: GeoLocation) {
+      const locations = selectedRef.current.some(({ id }) => id === place.id)
+        ? selectedRef.current
+        : [...selectedRef.current, place];
+      selectionHandler.current(locations);
+      setAmbiguous([]);
+      setLookupStatus(`${place.name} selected.`);
+    }
+
+    function chooseExact(matches: GeoLocation[], kind: GeoLocation["kind"], name: string, coordinate?: [number, number]) {
+      const exact = matches.filter((place) => place.kind === kind
+        && (place.aliases ?? [place.name]).some((alias) => normalized(alias) === normalized(name)));
+      if (exact.length === 1) {
+        select(exact[0]);
+      } else if (exact.length > 1) {
+        const nearby = coordinate ? exact.filter((place) => place.bounds
+          ? coordinate[0] >= place.bounds[0] && coordinate[0] <= place.bounds[2]
+            && coordinate[1] >= place.bounds[1] && coordinate[1] <= place.bounds[3]
+          : true) : exact;
+        if (nearby.length === 1) select(nearby[0]);
+        else {
+          setAmbiguous(nearby.length ? nearby : exact);
+          setLookupStatus(`More than one ${kind === "city" ? "city" : "state or province"} is named ${name}. Choose the matching location.`);
+        }
+      } else {
+        setLookupStatus(`${name} is not in the local location catalogue. Search for it by name.`);
+      }
+    }
+
+    function lookup(name: string, kind: GeoLocation["kind"], event: MapLayerMouseEvent) {
+      searchLocations(name).then((matches) => {
+        if (active) chooseExact(matches, kind, name, [event.lngLat.lng, event.lngLat.lat]);
+      }).catch(() => {
+        if (active) setLookupStatus("Location lookup is unavailable.");
+      });
+    }
+
+    const onClick = (event: MapLayerMouseEvent) => {
+      if (!instance.getLayer(STATE_LAYER)) return;
+      const cityHits = instance.queryRenderedFeatures(event.point, { layers: CITY_LAYERS });
+      const cityLabel = cityHits[0]?.properties;
+      if (cityLabel) {
+        const name = String(cityLabel.name_en ?? cityLabel["name:latin"] ?? cityLabel.name ?? "");
+        if (name) {
+          lookup(name, "city", event);
+          return;
+        }
+      }
+      const stateHits = instance.queryRenderedFeatures(event.point, { layers: [STATE_LAYER] });
+      const localId = stateHits[0]?.properties?.id;
+      if (typeof localId === "string") {
+        const place = stateRows.current.find(([id]) => id === localId);
+        if (place) {
+          select({ id: place[0], kind: "state", name: place[1], country: place[2], region: "", latitude: place[3], longitude: place[4], bounds: place[5], aliases: place[6] });
+          return;
+        }
+      }
+      const stateHitsFromTiles = instance.queryRenderedFeatures(event.point, { layers: ["label_state"] });
+      const stateLabel = stateHitsFromTiles[0]?.properties;
+      if (stateLabel) {
+        const name = String(stateLabel.name_en ?? stateLabel.name ?? "");
+        if (name) {
+          lookup(name, "state", event);
+          return;
+        }
+      }
+
+    };
+    instance.on("click", onClick);
+    const setPointer = (event: MapLayerMouseEvent) => {
+      if (!instance.getLayer(STATE_LAYER)) return;
+      const state = instance.queryRenderedFeatures(event.point, { layers: [STATE_LAYER, "label_state", ...CITY_LAYERS] }).length > 0;
+      instance.getCanvas().style.cursor = state ? "pointer" : "";
+    };
+    instance.on("mousemove", setPointer);
+
+    return () => {
+      active = false;
+      resize.disconnect();
+      instance.remove();
+      map.current = undefined;
+    };
   }, []);
 
   useEffect(() => {
-    for (const country of new Set(["IN", ...selectedLocations.map((place) => place.country)])) {
-      if (regionRequests.current.has(country)) continue;
-      regionRequests.current.add(country);
-      loadMapData<Record<string, Boundaries>>(`states/${country}.json.gz`).then((states) => {
-        const paths = new Map(Object.entries(states).map(([id, boundaries]) => [id, mapPath(boundaries)]));
-        setRegions((previous) => new Map(previous).set(country, paths));
-      }, () => { regionRequests.current.delete(country); });
+    const instance = map.current;
+    if (!instance) return;
+    if (instance.getSource("selected-cities")) {
+      (instance.getSource("selected-cities") as GeoJSONSource).setData(selectedCityData(selectedLocations));
+    }
+    updateStateLayer();
+    for (const country of new Set(["IN", ...selectedLocations.map((place) => place.country)])) loadCountry(country);
+    if (!instance.getSource("selected-cities") || !selectedLocations.length) return;
+    const bounds = placeBounds(selectedLocations);
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (selectedLocations.length === 1 && selectedLocations[0].kind === "city") {
+      const center: [number, number] = [selectedLocations[0].longitude, selectedLocations[0].latitude];
+      if (reducedMotion) instance.jumpTo({ center });
+      else instance.flyTo({ center });
+    } else {
+      instance.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 56, animate: !reducedMotion });
     }
   }, [selectedLocations]);
 
-  useEffect(() => {
-    if (!canvas.current) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const { width, height } = entry.contentRect;
-      setSize({ width, height });
-    });
-    observer.observe(canvas.current);
-    return () => observer.disconnect();
-  }, []);
-
-  function redraw() {
-    if (frame.current) cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0;
-      if (canvas.current && camera.current && size.width && size.height) {
-        drawMap(canvas.current, size, camera.current, land, regions, selectedLocations);
-      }
-    });
-  }
-
-  useLayoutEffect(() => {
-    if (!world || !size.width || !size.height) return;
-    const bounds = selectedLocations.length ? selectionBounds(selectedLocations) : world.india;
-    camera.current = fitCamera(bounds, size, camera.current?.scale);
-  }, [world, size, selectedLocations]);
-
-  useEffect(() => {
-    redraw();
-    return () => { if (frame.current) cancelAnimationFrame(frame.current); };
-  });
-
-  function move(from: Point, to: Point, factor = 1) {
-    if (!camera.current) return;
-    camera.current = moveCamera(camera.current, size, from, to, factor);
-    redraw();
-  }
-
-  useEffect(() => {
-    const element = canvas.current;
-    if (!element) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!camera.current || !size.height) return;
-      event.preventDefault();
-      const anchor = relativePoint(element, event.clientX, event.clientY);
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? size.height
-        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(element).fontSize) : 1;
-      move(anchor, anchor, Math.exp(-event.deltaY * unit / size.height));
-    };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  });
-
-  function beginPan(event: PointerEvent<HTMLCanvasElement>) {
-    if (event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    pointers.current.set(event.pointerId, relativePoint(event.currentTarget, event.clientX, event.clientY));
-  }
-
-  function drag(event: PointerEvent<HTMLCanvasElement>) {
-    if (!pointers.current.has(event.pointerId)) return;
-    const before = gesture(pointers.current);
-    pointers.current.set(event.pointerId, relativePoint(event.currentTarget, event.clientX, event.clientY));
-    const after = gesture(pointers.current);
-    move(before.center, after.center, before.span && after.span ? after.span / before.span : 1);
-  }
-
-  function release(event: PointerEvent<HTMLCanvasElement>) {
-    pointers.current.delete(event.pointerId);
-  }
-
-  function onMapKey(event: KeyboardEvent<HTMLCanvasElement>) {
-    if (!camera.current || !world) return;
-    const center = { x: size.width / 2, y: size.height / 2 };
-    const step = Math.sqrt(Math.min(size.width, size.height));
-    const offset = { ArrowUp: [0, step], ArrowDown: [0, -step], ArrowLeft: [step, 0], ArrowRight: [-step, 0] }[event.key];
-    if (offset) move(center, { x: center.x + offset[0], y: center.y + offset[1] });
-    else if (event.key === "+" || event.key === "=") move(center, center, Math.SQRT2);
-    else if (event.key === "-") move(center, center, Math.SQRT1_2);
-    else if (event.key === "Home") {
-      const bounds = selectedLocations.length ? selectionBounds(selectedLocations) : world.india;
-      camera.current = constrainCamera(fitCamera(bounds, size, camera.current.scale), size);
-      redraw();
-    } else return;
-    event.preventDefault();
-  }
-
   return (
     <figure className="market-map">
-      <canvas ref={canvas} tabIndex={0} aria-label="Location map. Use arrow keys to pan, plus or minus to zoom, and Home to recenter."
-        onPointerDown={beginPan} onPointerMove={drag} onPointerUp={release} onPointerCancel={release}
-        onLostPointerCapture={release} onKeyDown={onMapKey} />
-      {mapUnavailable && <span className="market-map-status" role="status">Map boundaries are temporarily unavailable.</span>}
+      <section ref={host} className="market-map-host" aria-label="Interactive location map" />
+      {mapUnavailable && <span className="market-map-status" role="status">Map data is temporarily unavailable.</span>}
+      {!mapReady && !mapUnavailable && <span className="market-map-status" role="status">Loading map…</span>}
+      {lookupStatus && <span className="market-map-feedback" role="status">{lookupStatus}</span>}
+      {ambiguous.length > 0 && <ul className="market-map-choices" aria-label="Matching locations">
+        {ambiguous.map((place) => <li key={place.id}><button type="button" onClick={() => {
+          const locations = selectedRef.current.some(({ id }) => id === place.id) ? selectedRef.current : [...selectedRef.current, place];
+          onSelectionChange(locations);
+          setAmbiguous([]);
+          setLookupStatus(`${place.name} selected.`);
+        }}>{place.name} <small>{locationContext(place)}</small></button></li>)}
+      </ul>}
       <figcaption className="market-map-attribution">
         <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
         <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"

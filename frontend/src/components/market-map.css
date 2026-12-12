@@ -111,17 +111,21 @@
   background: #e6f1f1;
 }
 
-.market-map canvas {
+.market-map-host,
+.market-map-host .maplibregl-canvas-container,
+.market-map-host canvas {
   display: block;
   width: 100%;
   height: 100%;
-  cursor: grab;
-  touch-action: none;
 }
 
-.market-map canvas:active { cursor: grabbing; }
+.market-map-host canvas {
+  cursor: grab;
+}
 
-.market-map canvas:focus-visible {
+.market-map-host canvas:active { cursor: grabbing; }
+
+.market-map-host canvas:focus-visible {
   outline: 2px solid var(--focus, #076a78);
   outline-offset: -2px;
 }
@@ -135,9 +139,49 @@
   pointer-events: none;
 }
 
+.market-map-feedback,
+.market-map-choices {
+  position: absolute;
+  z-index: 3;
+  inset-inline-start: .75rem;
+  inset-block-start: .75rem;
+  max-inline-size: min(24rem, calc(100% - 1.5rem));
+  margin: 0;
+  padding: .5rem .65rem;
+  border: 1px solid #b2cfd0;
+  border-radius: .5rem;
+  background: #ffffffed;
+  color: #28434b;
+  font-size: .8rem;
+  line-height: 1.4;
+  box-shadow: 0 .25rem .9rem #1a24301c;
+}
+
+.market-map-choices {
+  inset-block-start: 3.2rem;
+  padding: .25rem;
+  list-style: none;
+}
+
+.market-map-choices button {
+  width: 100%;
+  display: grid;
+  gap: .1rem;
+  padding: .45rem .5rem;
+  border: 0;
+  border-radius: .35rem;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.market-map-choices button:is(:hover, :focus-visible) { background: #e8f2f3; }
+.market-map-choices small { color: var(--muted, #526474); }
+
 .market-map-attribution {
   position: absolute;
-  inset-inline-end: .55rem;
+  inset-inline-start: .55rem;
   inset-block-end: .45rem;
   display: flex;
   flex-wrap: wrap;
@@ -150,6 +194,12 @@
 }
 
 .market-map-attribution a { color: inherit; text-decoration: underline; text-underline-offset: .12em; }
+
+.market-map-host .maplibregl-ctrl-attrib {
+  color: #435866;
+  background: #ffffffd9;
+  font-size: .66rem;
+}
 
 @media (prefers-contrast: more) {
   .market-city-list { border-color: currentColor; }

@@ -66,7 +66,6 @@ def build_basemap(cache, destination):
     features = read_features(cache, "ne_10m_admin_0_countries.geojson")
     india = next(feature for feature in features if feature["properties"]["ADM0_A3"].upper() == "IND")
     write_gzip(destination / "world.json.gz", {
-        "land": list(itertools.chain.from_iterable(map(polygons_of, features))),
         "india": bounds_of(polygons_of(india)),
     })
 

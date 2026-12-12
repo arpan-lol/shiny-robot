@@ -9,6 +9,7 @@ export interface GeoLocation {
   latitude: number;
   longitude: number;
   bounds?: Bounds;
+  aliases?: string[];
 }
 
 type SearchRow = [number, string, string, string, number, number, number, string];
@@ -24,7 +25,7 @@ let currentBucket: { key: string; request: Promise<SearchRow[]> } | undefined;
 
 function unpackCity(row: SearchRow): GeoLocation {
   const [id, name, region, country, latitude, longitude] = row;
-  return { id: String(id), kind: "city", name, region, country, latitude, longitude };
+  return { id: String(id), kind: "city", name, region, country, latitude, longitude, aliases: [name, row[7]] };
 }
 
 export function locationContext(place: GeoLocation): string {
@@ -97,7 +98,7 @@ export async function searchLocations(text: string): Promise<GeoLocation[]> {
     const normalized = names.map(normalizeName);
     if (!normalized.some((alias) => alias.startsWith(query)) || !areaMatches(country)) continue;
     const matches = normalized.includes(query) ? exact : prefixes;
-    matches.push({ id, kind: "state", name, country, region: "", latitude, longitude, bounds });
+    matches.push({ id, kind: "state", name, country, region: "", latitude, longitude, bounds, aliases: names });
   }
   for (const row of cityRows ?? []) {
     const names = [normalizeName(row[1]), normalizeName(row[7])];
