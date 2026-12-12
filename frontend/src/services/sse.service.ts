@@ -31,13 +31,35 @@ export interface JobPosting {
 export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; loadMore: true } | { threadId: string; analyse: true } | { threadId: string; rerun: true };
 
 export interface AnalysisEvidence { jobId: string; quote: string }
-export interface AnalysisFinding { label: string; evidence: AnalysisEvidence[] }
+export type EvidenceConfidence = 'High' | 'Medium' | 'Low';
+export interface AnalysisFinding {
+  label: string; evidence: AnalysisEvidence[]; postingCount?: number; confidence?: EvidenceConfidence;
+}
 export interface SalaryGroup {
   currency: string; period: string; postingCount: number; minimum: number; maximum: number; evidence: AnalysisEvidence[];
+  confidence?: EvidenceConfidence;
 }
 export interface MarketAnalysis {
   postingCount: number; brief: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
   salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[] };
+  recommendations?: {
+    titles: (AnalysisFinding & { postingCount: number })[];
+    payBands: SalaryGroup[];
+    topSkills: AnalysisFinding[];
+  };
+  runNotes?: {
+    postingCount: number;
+    morePagesAvailable: boolean;
+    keywords: string;
+    markets: string[];
+    clarifications: { questions: string[]; answer: string }[];
+    assumptions: string[];
+  };
+  observedDemand?: { postingCount: number; employerCount: number };
+  hiringOutlook?: {
+    label: 'Favourable' | 'Competitive' | 'Hard to fill' | 'Insufficient evidence';
+    reason: string;
+  };
   hiringDifficulty?: { status: 'insufficient'; message: string }; markdown?: string; broaderKeywords?: string;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MarketAnalysis } from '../services/sse.service';
 import './run-workspace.css';
 
@@ -36,8 +36,6 @@ export type RunDetailData = {
   broaderKeywords?: string;
 };
 
-const analysisVerbs = ['Finding', 'Comparing', 'Summarizing', 'Evaluating', 'Calculating', 'Contemplating', 'Connecting', 'Checking', 'Synthesizing', 'Preparing'];
-
 function initials(name: string) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
 }
@@ -55,40 +53,6 @@ function EmployerMark({ posting }: { posting: RunPosting }) {
   return <span className="employer-mark" aria-hidden="true">
     {posting.logoUrl && !failed ? <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} /> : initials(posting.employer)}
   </span>;
-}
-
-function ActivityPanel({ activities, status }: { activities: RunActivity[]; status: RunDetailData['status'] }) {
-  const [verbIndex, setVerbIndex] = useState(2);
-  const active = status !== 'completed' && status !== 'failed' && status !== 'interrupted' && status !== 'awaiting_answer';
-  const analyzing = active && (status === 'analysing' || status === 'summarizing');
-  const current = activities.at(-1);
-  const terminalLabel: Partial<Record<RunDetailData['status'], string>> = {
-    completed: 'Search complete', failed: 'Search needs attention', interrupted: 'Search interrupted', awaiting_answer: 'Your answer is needed',
-  };
-
-  useEffect(() => {
-    if (!analyzing) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const interval = window.setInterval(() => setVerbIndex((index) => (index + 1) % analysisVerbs.length), 1800);
-    return () => window.clearInterval(interval);
-  }, [analyzing]);
-
-  return <section className="run-activity" aria-labelledby="run-activity-title">
-    <div className="run-activity-heading">
-      <span className={`activity-pulse ${active ? 'is-active' : ''}`} aria-hidden="true"><span /></span>
-      <div><h2 id="run-activity-title">Activity</h2><p aria-live="polite">{terminalLabel[status] ?? current?.message ?? 'Preparing the search'}</p></div>
-    </div>
-    <ol className="activity-timeline" aria-label="Run activity">
-      {activities.map((event) => <li key={event.id} className={`activity-event activity-${event.phase}`}>
-        <span className="activity-event-mark" aria-hidden="true" />
-        <div><span className="activity-event-message">{event.message}</span><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time></div>
-      </li>)}
-    </ol>
-    {analyzing && <div className="analysis-whisper" role="status">
-      <span className="analysis-orbit" aria-hidden="true"><span /></span>
-      <span className="analysis-word" key={analysisVerbs[verbIndex]}>{analysisVerbs[verbIndex]} roles and skills</span>
-    </div>}
-  </section>;
 }
 
 function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting[]; selectedId: string | null; onClose: () => void }) {
@@ -142,14 +106,27 @@ function EvidenceList({ evidence, postings, openPosting }: { evidence: { jobId: 
 }
 
 function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; onBroaden?: () => void; broadening?: boolean; openPosting: (id: string) => void }) {
+  const [copyMessage, setCopyMessage] = useState('');
+  const copyMarkdown = async () => {
+    if (!analysis.markdown) return;
+    try { await navigator.clipboard.writeText(analysis.markdown); setCopyMessage('Copied Markdown'); }
+    catch { setCopyMessage('Could not copy Markdown'); }
+  };
+  const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" key={key}>
+    <h4>{item.label}</h4>
+    {(item.postingCount !== undefined || item.confidence) && <p className="report-count">{item.postingCount !== undefined ? `${item.postingCount} postings` : ''}{item.postingCount !== undefined && item.confidence ? ' · ' : ''}{item.confidence && `Confidence: ${item.confidence}`}</p>}
+    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} />
+  </article>;
   return <section className="run-report" aria-labelledby="run-report-title">
-    <h2 id="run-report-title">Market brief</h2>
+    <div className="run-report-heading"><h2 id="run-report-title">Market brief</h2>{analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg></button>}</div>
+    {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
+    <div className="run-outlook"><h3>Outlook · {analysis.hiringOutlook?.label ?? 'Insufficient evidence'}</h3><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p></div>
     {analysis.skills.length > 0 && <section className="run-report-group"><h3>Skills in demand</h3>
-      {analysis.skills.map((item) => <article className="report-finding" key={item.label}><h4>{item.label}</h4><EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} /></article>)}
+      {analysis.skills.map((item) => renderFinding(item, `skill-${item.label}`))}
     </section>}
     {analysis.hiringPatterns.length > 0 && <section className="run-report-group"><h3>Hiring patterns</h3>
-      {analysis.hiringPatterns.map((item) => <article className="report-finding" key={item.label}><h4>{item.label}</h4><EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} /></article>)}
+      {analysis.hiringPatterns.map((item) => renderFinding(item, `pattern-${item.label}`))}
     </section>}
     {analysis.salary.status === 'insufficient' && <p className="report-note">Insufficient comparable pay evidence.</p>}
     {analysis.salary.status === 'comparable' && analysis.salary.groups.length > 0 && <section className="run-report-group"><h3>Reported compensation</h3>
@@ -159,44 +136,122 @@ function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting
       </article>)}
     </section>}
     {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
+    {analysis.recommendations && <section className="run-report-group"><h3>Recommendations</h3>
+      {analysis.recommendations.titles.map((item, index) => renderFinding(item, `title-${index}-${item.label}`))}
+      {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" key={`pay-band-${index}`}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence ? ` · Confidence: ${group.confidence}` : ''}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} /></article>)}
+      {analysis.recommendations.topSkills.map((item, index) => renderFinding(item, `top-skill-${index}-${item.label}`))}
+    </section>}
+    {analysis.runNotes && <section className="run-report-group"><h3>Run notes</h3><p className="report-count">{analysis.runNotes.postingCount} postings reviewed{analysis.runNotes.morePagesAvailable ? ' · more results available' : ''}</p>
+      {analysis.runNotes.keywords && <p>Search terms: {analysis.runNotes.keywords}</p>}{analysis.runNotes.markets.length > 0 && <p>Markets: {analysis.runNotes.markets.join(', ')}</p>}
+      {analysis.runNotes.clarifications.map((item, index) => <p key={`clarification-${index}`}>You clarified: {item.answer}</p>)}
+      {analysis.runNotes.assumptions.length > 0 && <ul>{analysis.runNotes.assumptions.map((item, index) => <li key={`assumption-${index}`}>{item}</li>)}</ul>}
+    </section>}
     {analysis.broaderKeywords && onBroaden && <button className="broaden-action" type="button" disabled={broadening} onClick={onBroaden}>{broadening ? 'Broadening search…' : 'Broaden search'}</button>}
   </section>;
 }
 
-export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening = false, moreBusy = false }: { run: RunDetailData; onAnswer?: (answer: string) => Promise<void> | void; onMore?: () => void; onBroaden?: () => void; broadening?: boolean; moreBusy?: boolean }) {
+export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening = false, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string) => Promise<void> | void; onMore?: () => void; onBroaden?: () => void; broadening?: boolean; moreBusy?: boolean; replaying?: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [answer, setAnswer] = useState('');
   const [answering, setAnswering] = useState(false);
+  const queueRef = useRef<HTMLDivElement>(null);
+  const queuePositions = useRef(new Map<string, number>());
+  const [queueWidth, setQueueWidth] = useState(0);
+  const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set(run.postings.map(({ id }) => id)));
+  const knownIds = useRef(new Set(run.postings.map(({ id }) => id)));
+  const pendingIds = useRef<string[]>([]);
+  const revealTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    const node = queueRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setQueueWidth(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [run.postings.length > 0]);
+
+  useEffect(() => {
+    const additions = run.postings.filter(({ id }) => !knownIds.current.has(id));
+    if (replaying) {
+      if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current);
+      revealTimer.current = undefined;
+      pendingIds.current = [];
+      run.postings.forEach(({ id }) => knownIds.current.add(id));
+      setVisibleIds(new Set(run.postings.map(({ id }) => id)));
+      return;
+    }
+    if (!additions.length) return;
+    additions.forEach(({ id }) => knownIds.current.add(id));
+    pendingIds.current.push(...additions.map(({ id }) => id).reverse());
+    const revealNext = () => {
+      const id = pendingIds.current.shift();
+      if (!id) { revealTimer.current = undefined; return; }
+      setVisibleIds((ids) => new Set(ids).add(id));
+      revealTimer.current = window.setTimeout(revealNext, 1000);
+    };
+    if (revealTimer.current === undefined) revealNext();
+  }, [run.postings, replaying]);
+
+  useEffect(() => () => { if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current); }, []);
+
+  const visiblePostings = run.postings.filter(({ id }) => visibleIds.has(id));
+  const cardWidth = 192;
+  const overflowWidth = 90;
+  const fitCount = queueWidth ? Math.max(1, Math.floor((queueWidth + 12) / (cardWidth + 12))) : 1;
+  const shownCount = visiblePostings.length > fitCount ? Math.max(1, Math.floor((queueWidth - overflowWidth) / (cardWidth + 12))) : visiblePostings.length;
+  const queuePostings = visiblePostings.slice(0, shownCount);
+  const overflowCount = visiblePostings.length - queuePostings.length;
+
+  useLayoutEffect(() => {
+    const cards = queueRef.current?.querySelectorAll<HTMLButtonElement>('.posting-queue-card');
+    if (!cards) return;
+    const previous = queuePositions.current;
+    const current = new Map<string, number>();
+    const shouldSlide = !replaying && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const duration = Number.parseFloat(getComputedStyle(queueRef.current!).getPropertyValue('--queue-motion-ms'));
+    for (const card of cards) {
+      const left = card.offsetLeft;
+      const oldLeft = previous.get(card.id);
+      current.set(card.id, left);
+      if (shouldSlide && oldLeft !== undefined && left > oldLeft) {
+        card.animate([{ translate: `${oldLeft - left}px 0` }, { translate: '0 0' }], {
+          duration,
+          easing: 'ease-out',
+        });
+      }
+    }
+    queuePositions.current = current;
+  });
 
   return <main className="run-workspace">
     <header className="run-topline">
       <a className="run-back-link" href="/runs/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>All runs</a>
-      <time dateTime={run.createdAt}>Started {new Date(run.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
     </header>
 
     <div className="run-detail-grid">
       <section className="run-brief" aria-labelledby="run-title">
-        <div className="run-heading-row"><h1 id="run-title">{run.title}</h1><span className={`run-phase run-phase-${run.status}`}>{run.status === 'searching' || run.status === 'planning' ? 'Searching' : run.status === 'summarizing' || run.status === 'analysing' ? 'Summarizing' : run.status === 'completed' ? 'Complete' : run.status === 'awaiting_answer' ? 'Needs your answer' : run.status === 'failed' ? 'Needs attention' : 'Interrupted'}</span></div>
+        <h1 id="run-title">{run.title}</h1>
         <p className="run-brief-summary">{run.description}</p>
+        {run.analysis?.observedDemand && <p className="demand-badge">{run.analysis.observedDemand.postingCount} postings · {run.analysis.observedDemand.employerCount} employers</p>}
         {run.questions?.length && <div className="run-inline-message run-inline-question" role="group" aria-label="More detail needed"><strong>One detail will help narrow this down</strong>{run.questions.map((question) => <p key={question}>{question}</p>)}<form onSubmit={async (event) => { event.preventDefault(); if (!answer.trim() || !onAnswer) return; setAnswering(true); try { await onAnswer(answer.trim()); setAnswer(''); } catch { /* The run displays the request error. */ } finally { setAnswering(false); } }}><label htmlFor="run-answer">Your answer</label><div className="run-answer-row"><input id="run-answer" name="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} /><button type="submit" disabled={!answer.trim() || answering}>{answering ? 'Continuing…' : 'Continue search'}</button></div></form></div>}
         {run.error && <p className="run-inline-message run-inline-error" role="alert">{run.error}</p>}
       </section>
-      <ActivityPanel activities={run.activities} status={run.status} />
     </div>
 
     <section className="run-postings" aria-labelledby="run-postings-title">
-      <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2><p>{run.postings.length} found so far</p></div></div>
-      {run.postings.length ? <div className="posting-stack-wrap"><div className="posting-stack" aria-label="Matching job postings">
-        {run.postings.map((posting, index) => <button className="posting-stack-card" type="button" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id} style={{ zIndex: run.postings.length - index }} onClick={() => setSelectedId(posting.id)} aria-label={`Open matching roles, latest is ${posting.title} at ${posting.employer}`}>
-          <span className="posting-stack-topline"><span>{posting.source ?? 'Employer posting'}</span><span>{index === 0 ? 'Newest' : 'Posting'}</span></span>
-          <span className="posting-stack-title">{posting.title}</span>
-          <span className="posting-stack-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span></span>
-          <span className="posting-stack-open">Read posting <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
+      <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2><p>{visiblePostings.length} found so far</p></div></div>
+      {run.postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings">
+        {queuePostings.map((posting, index) => <button className="posting-queue-card" type="button" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id} onClick={() => setSelectedId(posting.id)} aria-label={`Open ${posting.title} at ${posting.employer}`}>
+          <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
+          <span className="posting-card-title">{posting.title}</span>
+          <span className="posting-card-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span></span>
+          <span className="posting-card-open">Read posting <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
         </button>)}
-      </div></div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
+        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => setSelectedId(visiblePostings[0]?.id ?? null)} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
+      </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
       {run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} onBroaden={onBroaden} broadening={broadening} openPosting={setSelectedId} />}
-    <PostingDialog postings={run.postings} selectedId={selectedId} onClose={() => setSelectedId(null)} />
+    <PostingDialog postings={visiblePostings} selectedId={selectedId} onClose={() => setSelectedId(null)} />
   </main>;
 }

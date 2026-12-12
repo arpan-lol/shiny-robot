@@ -33,7 +33,6 @@ export default function RunHistory({ runs, activeRunId, hrefForRun = (id) => `/r
           {runs.map((run) => (
             <li key={run.id}>
               <a className="run-history-link" href={hrefForRun(run.id)} aria-current={run.id === activeRunId ? 'page' : undefined}>
-                <span className={`run-status-dot run-status-${run.status}`} aria-hidden="true" />
                 <span className="run-history-copy">
                   <span className="run-history-title">{run.title}</span>
                   <span className="run-history-meta">

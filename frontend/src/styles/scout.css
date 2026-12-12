@@ -62,6 +62,14 @@ body {
   gap: 0.75rem;
 }
 
+.scout-app-mark {
+  display: block;
+  inline-size: 1.35rem;
+  block-size: 1.35rem;
+  object-fit: contain;
+  opacity: 0.68;
+}
+
 .scout-runs-link {
   justify-self: start;
   color: var(--accent);
@@ -207,7 +215,6 @@ body {
   color: var(--surface);
 }
 
-.scout-primary { box-shadow: 0 5px 14px rgb(40 88 223 / 20%); }
 
 .scout-primary:hover:not(:disabled),
 .scout-primary:active:not(:disabled) {
@@ -258,6 +265,28 @@ body {
 .posting-meta,
 .scout-findings p {
   color: var(--muted);
+}
+
+.intake-request-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.analysis-loader {
+  inline-size: 1rem;
+  block-size: 1rem;
+  flex: 0 0 auto;
+  border: 2px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-block-start-color: currentColor;
+  border-radius: 50%;
+  animation: analysis-spin var(--interaction-time) linear infinite;
+}
+
+@keyframes analysis-spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .analysis-loader { animation: none; }
 }
 
 .search-error {
@@ -473,6 +502,30 @@ body {
     from { opacity: 0; transform: translateY(0.25rem); }
     to { opacity: 1; transform: translateY(0); }
   }
+}
+
+@view-transition { navigation: auto; }
+
+::view-transition-old(root) {
+  animation: scout-page-out var(--interaction-time) ease-in both;
+}
+
+::view-transition-new(root) {
+  animation: scout-page-in var(--interaction-time) ease-out both;
+}
+
+@keyframes scout-page-out {
+  to { opacity: 0; }
+}
+
+@keyframes scout-page-in {
+  from { opacity: 0; transform: translateY(0.2rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) { animation: none; }
 }
 
 @media (prefers-contrast: more) {

@@ -12,7 +12,6 @@ export default function ScoutApp() {
   const [locationQuery, setLocationQuery] = useState('');
   const [active, setActive] = useState(false);
   const [ready, setReady] = useState(false);
-  const [status, setStatus] = useState('');
   const [error, setError] = useState<string>();
   useEffect(() => {
     setReady(true);
@@ -33,7 +32,6 @@ export default function ScoutApp() {
 
     setError(undefined);
     setActive(true);
-    setStatus('Starting analysis…');
     try {
       const response = await fetch('/api/runs', {
         method: 'POST',
@@ -46,7 +44,6 @@ export default function ScoutApp() {
       window.location.assign(`/runs/${encodeURIComponent(created.id)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The scout could not create this search.');
-      setStatus('');
       setActive(false);
     }
   }
@@ -55,10 +52,11 @@ export default function ScoutApp() {
     <main className="scout">
       <section className="scout-intake" aria-labelledby="intake-heading">
         <header className="scout-heading">
+          <img className="scout-app-mark" src="/tent-solid-full.svg" alt="" aria-hidden="true" />
           <h1 id="intake-heading">Talent Market Scout</h1>
           <a className="scout-runs-link" href="/runs/">Search history</a>
         </header>
-        <form onSubmit={start}>
+        <form onSubmit={start} aria-busy={active}>
           <fieldset className="intake-fields" disabled={!ready || active}>
             <legend className="visually-hidden">Search criteria</legend>
             <fieldset className="intake-pair" aria-label="Role details">
@@ -85,9 +83,10 @@ export default function ScoutApp() {
           <p className="intake-or">or singleton prompt</p>
           <label className="intake-request">Hiring request<textarea name="request" disabled={!ready || active} /></label>
           <button type="submit" className="scout-primary intake-request-submit" disabled={!ready || active}>
+            {active && <span className="analysis-loader" aria-hidden="true" />}
             {active ? 'Starting analysis…' : 'Start analysis'}
           </button>
-          <p className="search-status" role="status">{status}</p>
+          <span className="visually-hidden" role="status">{active ? 'Starting analysis…' : ''}</span>
           {error && <p className="search-error" role="alert">{error}</p>}
         </form>
         <noscript>Enable JavaScript to start a market search.</noscript>

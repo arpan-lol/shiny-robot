@@ -45,6 +45,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
   const [loadingError, setLoadingError] = useState('');
   const [broadening, setBroadening] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
+  const [replaying, setReplaying] = useState(true);
   const lastEventId = useRef('');
   const eventSource = useRef<EventSource | null>(null);
   const connectRef = useRef<(after?: string) => void>(() => undefined);
@@ -112,6 +113,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
 
     getRun(runId).then((record) => {
       if (disposed) return;
+      setReplaying(['completed', 'failed', 'interrupted', 'awaiting_answer'].includes(record.status));
       setRun({ ...record, postings: [], activities: [], analysis: null });
       setLoadingError('');
       openStream();
@@ -130,6 +132,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     setRun((current) => current ? { ...current, error: undefined } : current);
     try {
       await answerRun(runId, answer);
+      setReplaying(false);
       setRun((current) => current ? { ...current, questions: undefined, status: 'planning', error: undefined } : current);
       connectRef.current(lastEventId.current || undefined);
     } catch (error) {
@@ -144,6 +147,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     setRun((current) => current ? { ...current, error: undefined } : current);
     try {
       await loadMoreRun(runId);
+      setReplaying(false);
       setRun((current) => current ? { ...current, hasMore: false, analysis: null, status: 'planning' } : current);
       connectRef.current(lastEventId.current || undefined);
     } catch (error) {
@@ -167,5 +171,5 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
 
   if (loadingError) return <StreamErrorPage message={loadingError} />;
   if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
-  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} onBroaden={broaden} broadening={broadening} moreBusy={moreBusy} />;
+  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} onBroaden={broaden} broadening={broadening} moreBusy={moreBusy} replaying={replaying} />;
 }
