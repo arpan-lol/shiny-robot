@@ -1,2 +1,7 @@
-fastapi
+fastapi>=0.135.0
+langchain-core
+langchain-openai
+langgraph>=1.1
+pydantic
+python-dotenv
 uvicorn
