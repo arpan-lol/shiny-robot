@@ -8,6 +8,13 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "astro": "6.4.8"
+    "@astrojs/react": "5.0.7",
+    "astro": "6.4.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
   }
 }
