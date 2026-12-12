@@ -139,6 +139,12 @@ class RunService:
                 await asyncio.to_thread(self.store.initialize)
                 self._initialized = True
 
+    async def shutdown(self) -> None:
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     async def list_runs(self) -> list[dict]:
         return await asyncio.to_thread(self.store.all)
 
