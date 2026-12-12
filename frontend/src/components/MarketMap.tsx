@@ -162,12 +162,6 @@ export function LocationSearch({ query, onQueryChange, selectedLocations, onSele
           ))}
         </ul>
       )}
-      {searching && search?.text === text && search.error && (
-        <span className="market-city-context" role="status">Location lookup is temporarily unavailable.</span>
-      )}
-      {searching && search?.text === text && !search.error && !matches.length && (
-        <span className="market-city-context" role="status">No more matching cities or states.</span>
-      )}
     </fieldset>
   );
 }
@@ -219,8 +213,6 @@ export function MarketMap({
   const pendingCountries = useRef(new Set<string>());
   const [mapReady, setMapReady] = useState(false);
   const [mapUnavailable, setMapUnavailable] = useState(false);
-  const [lookupStatus, setLookupStatus] = useState("");
-  const [ambiguous, setAmbiguous] = useState<GeoLocation[]>([]);
 
   useEffect(() => { selectedRef.current = selectedLocations; }, [selectedLocations]);
   useEffect(() => { selectionHandler.current = onSelectionChange; }, [onSelectionChange]);
@@ -335,36 +327,23 @@ export function MarketMap({
         ? selectedRef.current
         : [...selectedRef.current, place];
       selectionHandler.current(locations);
-      setAmbiguous([]);
-      setLookupStatus(`${place.name} selected.`);
     }
 
-    function chooseExact(matches: GeoLocation[], kind: GeoLocation["kind"], name: string, coordinate?: [number, number]) {
+    function chooseNearest(matches: GeoLocation[], kind: GeoLocation["kind"], name: string, coordinate: [number, number]) {
       const exact = matches.filter((place) => place.kind === kind
         && (place.aliases ?? [place.name]).some((alias) => normalized(alias) === normalized(name)));
-      if (exact.length === 1) {
-        select(exact[0]);
-      } else if (exact.length > 1) {
-        const nearby = coordinate ? exact.filter((place) => place.bounds
-          ? coordinate[0] >= place.bounds[0] && coordinate[0] <= place.bounds[2]
-            && coordinate[1] >= place.bounds[1] && coordinate[1] <= place.bounds[3]
-          : true) : exact;
-        if (nearby.length === 1) select(nearby[0]);
-        else {
-          setAmbiguous(nearby.length ? nearby : exact);
-          setLookupStatus(`More than one ${kind === "city" ? "city" : "state or province"} is named ${name}. Choose the matching location.`);
-        }
-      } else {
-        setLookupStatus(`${name} is not in the local location catalogue. Search for it by name.`);
-      }
+      const nearest = [...exact].sort((left, right) => {
+        const leftDistance = (left.longitude - coordinate[0]) ** 2 + (left.latitude - coordinate[1]) ** 2;
+        const rightDistance = (right.longitude - coordinate[0]) ** 2 + (right.latitude - coordinate[1]) ** 2;
+        return leftDistance - rightDistance || left.id.localeCompare(right.id);
+      })[0];
+      if (nearest) select(nearest);
     }
 
-    function lookup(name: string, kind: GeoLocation["kind"], event: MapLayerMouseEvent) {
+    function lookup(name: string, kind: GeoLocation["kind"], coordinate: [number, number]) {
       searchLocations(name).then((matches) => {
-        if (active) chooseExact(matches, kind, name, [event.lngLat.lng, event.lngLat.lat]);
-      }).catch(() => {
-        if (active) setLookupStatus("Location lookup is unavailable.");
-      });
+        if (active) chooseNearest(matches, kind, name, coordinate);
+      }).catch(() => {});
     }
 
     const onClick = (event: MapLayerMouseEvent) => {
@@ -373,8 +352,10 @@ export function MarketMap({
       const cityLabel = cityHits[0]?.properties;
       if (cityLabel) {
         const name = String(cityLabel.name_en ?? cityLabel["name:latin"] ?? cityLabel.name ?? "");
-        if (name) {
-          lookup(name, "city", event);
+        const geometry = cityHits[0]?.geometry;
+        if (name && geometry?.type === "Point") {
+          const coordinates = geometry.coordinates;
+          lookup(name, "city", [coordinates[0], coordinates[1]]);
           return;
         }
       }
@@ -391,8 +372,10 @@ export function MarketMap({
       const stateLabel = stateHitsFromTiles[0]?.properties;
       if (stateLabel) {
         const name = String(stateLabel.name_en ?? stateLabel.name ?? "");
-        if (name) {
-          lookup(name, "state", event);
+        const geometry = stateHitsFromTiles[0]?.geometry;
+        if (name && geometry?.type === "Point") {
+          const coordinates = geometry.coordinates;
+          lookup(name, "state", [coordinates[0], coordinates[1]]);
           return;
         }
       }
@@ -437,17 +420,7 @@ export function MarketMap({
   return (
     <figure className="market-map">
       <section ref={host} className="market-map-host" aria-label="Interactive location map" />
-      {mapUnavailable && <span className="market-map-status" role="status">Map data is temporarily unavailable.</span>}
       {!mapReady && !mapUnavailable && <span className="market-map-status" role="status">Loading map…</span>}
-      {lookupStatus && <span className="market-map-feedback" role="status">{lookupStatus}</span>}
-      {ambiguous.length > 0 && <ul className="market-map-choices" aria-label="Matching locations">
-        {ambiguous.map((place) => <li key={place.id}><button type="button" onClick={() => {
-          const locations = selectedRef.current.some(({ id }) => id === place.id) ? selectedRef.current : [...selectedRef.current, place];
-          onSelectionChange(locations);
-          setAmbiguous([]);
-          setLookupStatus(`${place.name} selected.`);
-        }}>{place.name} <small>{locationContext(place)}</small></button></li>)}
-      </ul>}
       <figcaption className="market-map-attribution">
         <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
         <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"

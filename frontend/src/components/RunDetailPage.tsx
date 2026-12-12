@@ -1,0 +1,171 @@
+import { useEffect, useRef, useState } from 'react';
+import RunDetail, { type RunDetailData, type RunPosting } from './RunDetail';
+import { answerRun, broadenRun, getRun, loadMoreRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
+
+function pathRunId() {
+  if (typeof window === 'undefined') return '';
+  const parts = window.location.pathname.split('/').filter(Boolean);
+  return parts[0] === 'runs' ? decodeURIComponent(parts[1] ?? '') : '';
+}
+
+function faviconFor(url?: string | null) {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return `${parsed.origin}/favicon.ico`;
+  } catch { /* omit an unusable URL */ }
+  return undefined;
+}
+
+function toPosting(job: RunStreamEvent & { type: 'job' }): RunPosting {
+  return {
+    id: job.data.id,
+    title: job.data.title,
+    employer: job.data.company || job.data.source || 'Employer',
+    location: job.data.location,
+    description: job.data.description || undefined,
+    url: job.data.url,
+    source: job.data.source,
+    publishedAt: job.data.created,
+    logoUrl: job.data.logo || faviconFor(job.data.url),
+  };
+}
+
+function messageData(event: Event) {
+  return JSON.parse((event as MessageEvent<string>).data) as unknown;
+}
+
+function StreamErrorPage({ message }: { message: string }) {
+  return <main className="run-workspace"><div className="run-load-state" role="alert"><h1>Run unavailable</h1><p>{message}</p><a className="run-back-link" href="/runs/">Return to run history</a></div></main>;
+}
+
+export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string }) {
+  const runId = suppliedRunId || pathRunId();
+  const [run, setRun] = useState<RunDetailData | null>(null);
+  const [loadingError, setLoadingError] = useState('');
+  const [broadening, setBroadening] = useState(false);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const lastEventId = useRef('');
+  const eventSource = useRef<EventSource | null>(null);
+  const connectRef = useRef<(after?: string) => void>(() => undefined);
+
+  useEffect(() => {
+    if (!runId) {
+      setLoadingError('This run link is missing its ID. Open a run from history to continue.');
+      return;
+    }
+
+    let disposed = false;
+    const closeStream = () => {
+      eventSource.current?.close();
+      eventSource.current = null;
+    };
+    const update = (change: (current: RunDetailData) => RunDetailData) => {
+      if (!disposed) setRun((current) => current ? change(current) : current);
+    };
+    const openStream = (after?: string) => {
+      if (disposed) return;
+      closeStream();
+      const source = new EventSource(runEventsUrl(runId, after));
+      eventSource.current = source;
+      source.onopen = () => update((current) => ({ ...current, error: undefined }));
+      source.onerror = () => update((current) => ({ ...current, error: 'The activity connection was interrupted. The browser will try to reconnect.' }));
+      source.addEventListener('stream_end', () => {
+        if (eventSource.current === source) closeStream();
+      });
+
+      const listen = (name: RunStreamEvent['type'], handler: (data: RunStreamEvent['data'], id: string) => void) => {
+        source.addEventListener(name, (raw) => {
+          const event = raw as MessageEvent<string>;
+          if (event.lastEventId) lastEventId.current = event.lastEventId;
+          try { handler(messageData(event) as RunStreamEvent['data'], event.lastEventId); }
+          catch { update((current) => ({ ...current, error: 'An activity update could not be read. Refresh the page to reload this run.' })); }
+        });
+      };
+
+      listen('activity', (data) => {
+        const activity = data as RunActivity;
+        update((current) => ({
+          ...current,
+          status: activity.phase,
+          questions: activity.phase === 'planning' ? undefined : current.questions,
+          analysis: activity.phase === 'planning' ? null : current.analysis,
+          activities: [...current.activities, { ...activity, id: lastEventId.current }],
+        }));
+      });
+      listen('market', (data) => update((current) => ({ ...current, title: (data as { title: string }).title })));
+      listen('job', (data) => {
+        const posting = toPosting({ type: 'job', data: data as Extract<RunStreamEvent, { type: 'job' }>['data'] });
+        update((current) => {
+          const exists = current.postings.some(({ id }) => id === posting.id);
+          return { ...current, postings: exists ? current.postings.map((item) => item.id === posting.id ? posting : item) : [posting, ...current.postings] };
+        });
+      });
+      listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'] })));
+      listen('questions', (data) => update((current) => ({ ...current, questions: (data as { questions: string[] }).questions })));
+      listen('end', (data) => {
+        const end = data as { status: string; hasMore: boolean; message?: string };
+        update((current) => ({ ...current, hasMore: end.hasMore, error: ['failed', 'unavailable', 'analysis_failed'].includes(end.status) ? end.message || 'The run could not be completed. Review the criteria and try again.' : current.error }));
+      });
+    };
+    connectRef.current = openStream;
+
+    getRun(runId).then((record) => {
+      if (disposed) return;
+      setRun({ ...record, postings: [], activities: [], analysis: null });
+      setLoadingError('');
+      openStream();
+    }).catch((error: unknown) => {
+      if (!disposed) setLoadingError(error instanceof Error ? error.message : 'The scout could not load this run.');
+    });
+
+    return () => {
+      disposed = true;
+      closeStream();
+    };
+  }, [runId]);
+
+  async function submitAnswer(answer: string) {
+    if (!runId) return;
+    setRun((current) => current ? { ...current, error: undefined } : current);
+    try {
+      await answerRun(runId, answer);
+      setRun((current) => current ? { ...current, questions: undefined, status: 'planning', error: undefined } : current);
+      connectRef.current(lastEventId.current || undefined);
+    } catch (error) {
+      setRun((current) => current ? { ...current, error: error instanceof Error ? error.message : 'Your answer could not be sent. Try again.' } : current);
+      throw error;
+    }
+  }
+
+  async function loadMore() {
+    if (!runId || moreBusy) return;
+    setMoreBusy(true);
+    setRun((current) => current ? { ...current, error: undefined } : current);
+    try {
+      await loadMoreRun(runId);
+      setRun((current) => current ? { ...current, hasMore: false, analysis: null, status: 'planning' } : current);
+      connectRef.current(lastEventId.current || undefined);
+    } catch (error) {
+      setRun((current) => current ? { ...current, error: error instanceof Error ? error.message : 'More postings could not be loaded. Try again.' } : current);
+    } finally { setMoreBusy(false); }
+  }
+
+  async function broaden() {
+    if (!runId || broadening) return;
+    setBroadening(true);
+    setRun((current) => current ? { ...current, error: undefined } : current);
+    try {
+      const created = await broadenRun(runId);
+      if (!created.id) throw new Error('The scout did not return the broader run ID.');
+      window.location.assign(`/runs/${encodeURIComponent(created.id)}`);
+    } catch (error) {
+      setRun((current) => current ? { ...current, error: error instanceof Error ? error.message : 'The broader search could not be started. Try again.' } : current);
+      setBroadening(false);
+    }
+  }
+
+  if (loadingError) return <StreamErrorPage message={loadingError} />;
+  if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
+  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} onBroaden={broaden} broadening={broadening} moreBusy={moreBusy} />;
+}
