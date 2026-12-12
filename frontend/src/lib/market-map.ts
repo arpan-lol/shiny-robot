@@ -1,117 +1,133 @@
-import { EARTH_RADIUS_KM, MAX_GEODESIC_DISTANCE_KM, NEARBY_EXTENSION_KM, type City } from "./geography";
+import type { Bounds, GeoLocation } from "./geography";
 
-type LonLat = [number, number];
-export type Boundaries = LonLat[][][];
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
-export type Projection = (longitude: number, latitude: number) => Point;
+export type Camera = Point & { scale: number };
+type LonLat = [number, number];
+export type Boundaries = LonLat[][][];
+export type Basemap = { land: Boundaries; india: Bounds };
 
-const radians = Math.PI / 180;
+const WORLD: Bounds = [-180, -90, 180, 90];
 
-export function mapProjection(city: City | null): Projection {
-  if (!city) return (longitude, latitude) => ({ x: longitude, y: -latitude });
-  const originLat = city.latitude * radians;
-  const originSin = Math.sin(originLat);
-  const originCos = Math.cos(originLat);
-  // Azimuthal equidistant projection centred on the pin. Radial distance is in km.
-  return (longitude, latitude) => {
-    const lat = latitude * radians;
-    const lonDifference = (longitude - city.longitude) * radians;
-    const east = Math.cos(lat) * Math.sin(lonDifference);
-    const north = originCos * Math.sin(lat) - originSin * Math.cos(lat) * Math.cos(lonDifference);
-    const dot = originSin * Math.sin(lat) + originCos * Math.cos(lat) * Math.cos(lonDifference);
-    const radius = EARTH_RADIUS_KM * Math.atan2(Math.hypot(east, north), dot);
-    const bearing = Math.atan2(east, north);
-    return { x: radius * Math.sin(bearing), y: -radius * Math.cos(bearing) };
-  };
-}
-
-export function projectedBoundaries(boundaries: Boundaries, project: Projection): Path2D {
+export function mapPath(boundaries: Boundaries): Path2D {
   const path = new Path2D();
   for (const polygon of boundaries) {
     for (const ring of polygon) {
-      ring.forEach(([longitude, latitude], index) => {
-        const { x, y } = project(longitude, latitude);
-        if (index === 0) path.moveTo(x, y);
-        else path.lineTo(x, y);
-      });
+      for (const [index, [longitude, latitude]] of ring.entries()) {
+        if (index === 0) path.moveTo(longitude, -latitude);
+        else path.lineTo(longitude, -latitude);
+      }
       path.closePath();
     }
   }
   return path;
 }
 
-export function mapViewport(size: Size, radius: number | null) {
-  const center = { x: size.width / 2, y: size.height / 2 };
-  const scale = radius === null
-    ? Math.min(size.width / 360, size.height / 180)
-    : Math.min(size.width, size.height) * 0.37 / Math.min(radius + NEARBY_EXTENSION_KM, MAX_GEODESIC_DISTANCE_KM);
+function worldScale(size: Size): number {
+  return Math.min(size.width / (WORLD[2] - WORLD[0]), size.height / (WORLD[3] - WORLD[1]));
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return min < max ? Math.max(min, Math.min(max, value)) : (min + max) / 2;
+}
+
+export function constrainCamera(camera: Camera, size: Size): Camera {
+  const scale = Math.max(worldScale(size), camera.scale);
+  const halfWidth = size.width / (2 * scale);
+  const halfHeight = size.height / (2 * scale);
   return {
-    center,
+    x: clamp(camera.x, WORLD[0] + halfWidth, WORLD[2] - halfWidth),
+    y: clamp(camera.y, -WORLD[3] + halfHeight, -WORLD[1] - halfHeight),
     scale,
-    position: ({ x, y }: Point): Point => ({ x: center.x + scale * x, y: center.y + scale * y }),
-    selection: radius === null ? 0 : Math.min(radius, MAX_GEODESIC_DISTANCE_KM) * scale,
   };
 }
 
-export function drawMap(
-  canvas: HTMLCanvasElement, size: Size, path: Path2D | null, viewport: ReturnType<typeof mapViewport>,
-) {
-  const pixelRatio = window.devicePixelRatio;
-  canvas.width = Math.round(size.width * pixelRatio);
-  canvas.height = Math.round(size.height * pixelRatio);
-  const context = canvas.getContext("2d");
-  if (!context) return;
-  const { center, scale } = viewport;
-  context.scale(pixelRatio, pixelRatio);
-  context.fillStyle = "#e6eef1";
-  context.fillRect(0, 0, size.width, size.height);
-  if (path) {
-    context.save();
-    context.translate(center.x, center.y);
-    context.scale(scale, scale);
-    context.fillStyle = "#f6f8f5";
-    context.strokeStyle = "#b2c3c9";
-    context.lineWidth = 1 / scale;
-    context.fill(path, "evenodd");
-    context.stroke(path);
-    context.restore();
-  }
-  if (viewport.selection > 0) {
-    const gradient = context.createRadialGradient(center.x, center.y, 0, center.x, center.y, viewport.selection);
-    gradient.addColorStop(0, "rgba(19, 147, 154, .33)");
-    gradient.addColorStop(1, "rgba(19, 147, 154, 0)");
-    context.fillStyle = gradient;
-    context.strokeStyle = "rgba(7, 106, 120, .50)";
-    context.beginPath();
-    context.arc(center.x, center.y, viewport.selection, 0, 2 * Math.PI);
-    context.fill();
-    context.stroke();
-  }
+export function fitCamera(bounds: Bounds, size: Size, currentScale?: number): Camera {
+  const [west, south, east, north] = bounds;
+  // Use the current scale for a single point. Reserve space around multi-point and region extents.
+  const scale = east === west && north === south
+    ? currentScale ?? worldScale(size)
+    : Math.min(size.width / (east - west), size.height / (north - south)) / Math.SQRT2;
+  return constrainCamera({ x: (west + east) / 2, y: -(south + north) / 2, scale }, size);
 }
 
-export function positionNearbyLabels(stage: HTMLElement) {
-  const mapBounds = stage.getBoundingClientRect();
-  const occupied = Array.from(stage.querySelectorAll(
-    ".market-map-marker-center .market-map-label, .market-map-marker-center .market-map-pin, .market-map-attribution",
-  ), (element) => element.getBoundingClientRect());
+export function selectionBounds(locations: GeoLocation[]): Bounds {
+  return locations.reduce<Bounds>((result, location) => {
+    const { latitude, longitude, bounds } = location;
+    const [west, south, east, north] = bounds ?? [longitude, latitude, longitude, latitude];
+    return [Math.min(result[0], west), Math.min(result[1], south), Math.max(result[2], east), Math.max(result[3], north)];
+  }, [180, 90, -180, -90]);
+}
 
-  for (const marker of stage.querySelectorAll<HTMLElement>(".market-map-marker-nearby")) {
-    const label = marker.querySelector<HTMLElement>(".market-map-label");
-    if (!label) continue;
-    const firstSide = marker.offsetLeft > stage.clientWidth / 2 ? "left" : "right";
-    const secondSide = firstSide === "left" ? "right" : "left";
-    label.hidden = false;
-    const placement = [firstSide, secondSide, "above", "below"].find((direction) => {
-      marker.dataset.align = direction;
-      const bounds = label.getBoundingClientRect();
-      if (bounds.left < mapBounds.left || bounds.right > mapBounds.right
-        || bounds.top < mapBounds.top || bounds.bottom > mapBounds.bottom) return false;
-      const overlaps = occupied.some((item) => bounds.left < item.right && bounds.right > item.left
-        && bounds.top < item.bottom && bounds.bottom > item.top);
-      if (!overlaps) occupied.push(bounds);
-      return !overlaps;
-    });
-    label.hidden = !placement;
+export function moveCamera(camera: Camera, size: Size, from: Point, to: Point, factor = 1): Camera {
+  const proposed = camera.scale * factor;
+  const scale = Number.isFinite(proposed) ? Math.max(worldScale(size), proposed) : camera.scale;
+  const center = { x: size.width / 2, y: size.height / 2 };
+  return constrainCamera({
+    x: camera.x + (from.x - center.x) / camera.scale - (to.x - center.x) / scale,
+    y: camera.y + (from.y - center.y) / camera.scale - (to.y - center.y) / scale,
+    scale,
+  }, size);
+}
+
+export function drawMap(
+  canvas: HTMLCanvasElement, size: Size, camera: Camera, land: Path2D | null,
+  regions: Map<string, Map<string, Path2D>>, locations: GeoLocation[],
+) {
+  const pixelRatio = window.devicePixelRatio;
+  const width = Math.round(size.width * pixelRatio);
+  const height = Math.round(size.height * pixelRatio);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.fillStyle = "#e6f1f1";
+  context.fillRect(0, 0, size.width, size.height);
+  const { x, y, scale } = camera;
+  const offset = { x: size.width / 2 - x * scale, y: size.height / 2 - y * scale };
+  context.save();
+  context.translate(offset.x, offset.y);
+  context.scale(scale, scale);
+  if (land) {
+    context.fillStyle = "#f7fbf9";
+    context.strokeStyle = "#aac7c8";
+    context.lineWidth = 1 / scale;
+    context.fill(land);
+    context.stroke(land);
+  }
+  for (const paths of regions.values()) {
+    context.strokeStyle = "#b7cece";
+    context.lineWidth = 1 / scale;
+    for (const path of paths.values()) context.stroke(path);
+  }
+  for (const location of locations) {
+    const path = regions.get(location.country)?.get(location.id);
+    if (!path) continue;
+    context.fillStyle = "#98c5c4";
+    context.strokeStyle = "#07515c";
+    context.lineWidth = 2 / scale;
+    context.fill(path);
+    context.stroke(path);
+  }
+  context.restore();
+
+  for (const location of locations) {
+    if (location.kind !== "city") continue;
+    const x = offset.x + location.longitude * scale;
+    const y = offset.y - location.latitude * scale;
+    context.beginPath();
+    context.arc(x, y, 6, 0, Math.PI * 2);
+    context.strokeStyle = "#fff";
+    context.lineWidth = 2;
+    context.fillStyle = "#07515c";
+    context.fill();
+    context.stroke();
+    context.font = "600 13px system-ui";
+    context.lineWidth = 4;
+    context.lineJoin = "round";
+    context.strokeText(location.name, x + 10, y + 4);
+    context.fillText(location.name, x + 10, y + 4);
   }
 }

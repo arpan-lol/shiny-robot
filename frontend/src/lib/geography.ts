@@ -1,45 +1,34 @@
-export interface City {
-  id: number;
+export type Bounds = [west: number, south: number, east: number, north: number];
+
+export interface GeoLocation {
+  id: string;
+  kind: "city" | "state";
   name: string;
   region: string;
   country: string;
   latitude: number;
   longitude: number;
-  population: number;
+  bounds?: Bounds;
 }
 
-export type NearbyCity = City & { distanceKm: number };
-type CityRow = [number, string, string, string, number, number, number];
-type SearchRow = [...CityRow, string];
+type SearchRow = [number, string, string, string, number, number, number, string];
+type StateRow = [string, string, string, number, number, Bounds, string[]];
 type Catalogue = { countries: Record<string, string>; buckets: string[] };
 
-export const DEFAULT_RADIUS_KM = "5";
-export const SLIDER_MIN_KM = 1;
-export const SLIDER_MAX_KM = 100;
-export const NEARBY_EXTENSION_KM = 5;
-// IUGG mean Earth radius, used for the spherical distance and map projection.
-export const EARTH_RADIUS_KM = 6371.0088;
-export const MAX_GEODESIC_DISTANCE_KM = Math.PI * EARTH_RADIUS_KM;
-
-const radians = Math.PI / 180;
 const regionNames = new Intl.DisplayNames(undefined, { type: "region" });
 const dataUrl = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/geodata`;
 
 let catalogueRequest: Promise<Catalogue> | undefined;
-let majorCitiesRequest: Promise<Record<string, CityRow[]>> | undefined;
+let statesRequest: Promise<StateRow[]> | undefined;
 let currentBucket: { key: string; request: Promise<SearchRow[]> } | undefined;
 
-export function isValidRadius(value: string): boolean {
-  return /^\d+$/.test(value) && /[1-9]/.test(value);
+function unpackCity(row: SearchRow): GeoLocation {
+  const [id, name, region, country, latitude, longitude] = row;
+  return { id: String(id), kind: "city", name, region, country, latitude, longitude };
 }
 
-function unpackCity(row: CityRow): City {
-  const [id, name, region, country, latitude, longitude, population] = row;
-  return { id, name, region, country, latitude, longitude, population };
-}
-
-export function cityLabel(city: City): string {
-  return [city.name, city.region !== city.name ? city.region : "", regionNames.of(city.country)]
+export function locationContext(place: GeoLocation): string {
+  return [place.kind === "state" ? "State or province" : "City", place.region !== place.name ? place.region : "", regionNames.of(place.country)]
     .filter(Boolean).join(", ");
 }
 
@@ -64,7 +53,7 @@ function normalizeName(value: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-export async function searchCities(text: string): Promise<City[]> {
+export async function searchLocations(text: string): Promise<GeoLocation[]> {
   const [namePart, ...areaParts] = text.split(",");
   const query = normalizeName(namePart);
   const area = areaParts.map(normalizeName).filter(Boolean);
@@ -79,54 +68,42 @@ export async function searchCities(text: string): Promise<City[]> {
     });
   const catalogue = await catalogueRequest;
   const key = first.toString(16);
-  if (!catalogue.buckets.includes(key)) return [];
+  let cities: Promise<SearchRow[]> | undefined;
+  if (catalogue.buckets.includes(key)) {
+    if (currentBucket?.key !== key) {
+      const request = loadMapData<SearchRow[]>(`search/${key}.json.gz`).catch((error: unknown) => {
+        if (currentBucket?.request === request) currentBucket = undefined;
+        throw error;
+      });
+      currentBucket = { key, request };
+    }
+    cities = currentBucket.request;
+  }
+  statesRequest ??= loadMapData<StateRow[]>("states.json.gz").catch((error: unknown) => {
+    statesRequest = undefined;
+    throw error;
+  });
 
-  if (currentBucket?.key !== key) {
-    const request = loadMapData<SearchRow[]>(`search/${key}.json.gz`).catch((error: unknown) => {
-      if (currentBucket?.request === request) currentBucket = undefined;
-      throw error;
-    });
-    currentBucket = { key, request };
+  function areaMatches(country: string, region = "") {
+    if (!area.length) return true;
+    const label = normalizeName(`${region} ${catalogue.countries[country] ?? ""} ${country}`);
+    return area.every((part) => label.includes(part));
   }
 
-  const exact: City[] = [];
-  const prefixes: City[] = [];
-  for (const row of await currentBucket.request) {
+  const [states, cityRows] = await Promise.all([statesRequest, cities]);
+  const exact: GeoLocation[] = [];
+  const prefixes: GeoLocation[] = [];
+  for (const [id, name, country, latitude, longitude, bounds, names] of states) {
+    const normalized = names.map(normalizeName);
+    if (!normalized.some((alias) => alias.startsWith(query)) || !areaMatches(country)) continue;
+    const matches = normalized.includes(query) ? exact : prefixes;
+    matches.push({ id, kind: "state", name, country, region: "", latitude, longitude, bounds });
+  }
+  for (const row of cityRows ?? []) {
     const names = [normalizeName(row[1]), normalizeName(row[7])];
-    if (!names.some((name) => name.startsWith(query))) continue;
-    if (area.length) {
-      const location = normalizeName(`${row[2]} ${catalogue.countries[row[3]]} ${row[3]}`);
-      if (!area.every((part) => location.includes(part))) continue;
-    }
+    if (!names.some((name) => name.startsWith(query)) || !areaMatches(row[3], row[2])) continue;
     const matches = names.includes(query) ? exact : prefixes;
-    matches.push(unpackCity(row.slice(0, 7) as CityRow));
+    matches.push(unpackCity(row));
   }
   return exact.concat(prefixes);
-}
-
-export function greatCircleKm(a: City, b: City): number {
-  const aLat = a.latitude * radians;
-  const bLat = b.latitude * radians;
-  const latTerm = Math.sin((bLat - aLat) / 2);
-  const lonTerm = Math.sin((b.longitude - a.longitude) * radians / 2);
-  const haversine = latTerm ** 2 + Math.cos(aLat) * Math.cos(bLat) * lonTerm ** 2;
-  return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(Math.min(1, haversine)));
-}
-
-export async function findNearbyCities(city: City, radiusKm: string): Promise<NearbyCity[]> {
-  if (!isValidRadius(radiusKm)) return [];
-  const radius = Number(radiusKm);
-  if (radius >= MAX_GEODESIC_DISTANCE_KM) return [];
-
-  majorCitiesRequest ??= loadMapData<Record<string, CityRow[]>>("major-cities.json.gz")
-    .catch((error: unknown) => {
-      majorCitiesRequest = undefined;
-      throw error;
-    });
-  const country = (await majorCitiesRequest)[city.country] ?? [];
-  return country.map(unpackCity)
-    .filter((candidate) => candidate.id !== city.id)
-    .map((candidate) => ({ ...candidate, distanceKm: greatCircleKm(city, candidate) }))
-    .filter(({ distanceKm }) => distanceKm > radius && distanceKm <= radius + NEARBY_EXTENSION_KM)
-    .sort((a, b) => a.distanceKm - b.distanceKm);
 }

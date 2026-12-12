@@ -1,45 +1,46 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import {
-  cityLabel, findNearbyCities, isValidRadius, loadMapData, searchCities,
-  SLIDER_MAX_KM, SLIDER_MIN_KM, type City, type NearbyCity,
-} from "../lib/geography";
-import { drawMap, mapProjection, mapViewport, positionNearbyLabels, projectedBoundaries, type Boundaries, type Size } from "../lib/market-map";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { locationContext, loadMapData, searchLocations, type GeoLocation } from "../lib/geography";
+import { constrainCamera, drawMap, fitCamera, mapPath, moveCamera, selectionBounds, type Basemap, type Boundaries, type Camera, type Point, type Size } from "../lib/market-map";
 import "./market-map.css";
 
-interface CitySearchProps {
-  location: string;
-  city: City | null;
-  onLocationChange: (value: string) => void;
-  onCityChange: (value: City | null) => void;
+interface LocationSearchProps {
+  query: string;
+  onQueryChange: (value: string) => void;
+  selectedLocations: GeoLocation[];
+  onSelectionChange: (value: GeoLocation[]) => void;
   disabled?: boolean;
 }
 
-export function CitySearch({ location, city, onLocationChange, onCityChange, disabled }: CitySearchProps) {
+export function LocationSearch({ query, onQueryChange, selectedLocations, onSelectionChange, disabled }: LocationSearchProps) {
   const inputId = useId();
   const listId = `${inputId}-suggestions`;
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const rulerRef = useRef<HTMLSpanElement>(null);
   const [focused, setFocused] = useState(false);
-  const [search, setSearch] = useState<{ text: string; matches: City[]; error?: boolean }>();
+  const [search, setSearch] = useState<{ text: string; matches: GeoLocation[]; error?: boolean }>();
   const [activeIndex, setActiveIndex] = useState(-1);
   const [scrollTop, setScrollTop] = useState(0);
   const [rowHeight, setRowHeight] = useState(0);
   const [listHeight, setListHeight] = useState(0);
   const [scrollRange, setScrollRange] = useState(0);
-  const query = location.trim();
-  const searching = focused && Boolean(query) && !city && !disabled;
-  const matches = search?.text === query ? search.matches : [];
+  const text = query.trim();
+  const searching = focused && Boolean(text) && !disabled;
+  const matches = useMemo(() => {
+    if (search?.text !== text) return [];
+    const selected = new Set(selectedLocations.map(({ id }) => id));
+    return search.matches.filter(({ id }) => !selected.has(id));
+  }, [search, selectedLocations, text]);
   const expanded = searching && matches.length > 0;
 
   useEffect(() => {
     if (!searching) return;
     let active = true;
-    searchCities(query).then(
-      (matches) => { if (active) setSearch({ text: query, matches }); },
-      () => { if (active) setSearch({ text: query, matches: [], error: true }); },
+    searchLocations(text).then(
+      (matches) => { if (active) setSearch({ text, matches }); },
+      () => { if (active) setSearch({ text, matches: [], error: true }); },
     );
     return () => { active = false; };
-  }, [query, searching]);
+  }, [text, searching]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -61,10 +62,9 @@ export function CitySearch({ location, city, onLocationChange, onCityChange, dis
   const logicalRange = Math.max(0, matches.length * rowHeight - listHeight);
   const logicalScrollTop = scrollRange ? (scrollTop / scrollRange) * logicalRange : 0;
 
-  function choose(place: City) {
-    onLocationChange(place.name);
-    onCityChange(place);
-    setFocused(false);
+  function choose(place: GeoLocation) {
+    onQueryChange("");
+    onSelectionChange([...selectedLocations, place]);
     setActiveIndex(-1);
   }
 
@@ -100,41 +100,40 @@ export function CitySearch({ location, city, onLocationChange, onCityChange, dis
   const activeVisible = activeIndex >= start && activeIndex < end && activeIndex < matches.length;
 
   return (
-    <div className="market-city-field">
-      <label htmlFor={inputId}>Location</label>
+    <fieldset className="market-city-field" disabled={disabled}>
+      <label htmlFor={inputId}>Locations</label>
       <input
         id={inputId}
         role="combobox"
         autoComplete="off"
-        placeholder="City or postal code"
+        placeholder="Search cities or states"
         aria-autocomplete="list"
         aria-expanded={expanded}
         aria-controls={expanded ? listId : undefined}
         aria-activedescendant={expanded && activeVisible ? `${listId}-${activeIndex}` : undefined}
         disabled={disabled}
-        value={location}
+        value={query}
         onFocus={() => { setFocused(true); setScrollTop(0); }}
         onBlur={() => { setFocused(false); setActiveIndex(-1); }}
         onKeyDown={onKeyDown}
         onChange={(event) => {
-          onLocationChange(event.currentTarget.value);
-          onCityChange(null);
+          onQueryChange(event.currentTarget.value);
           setFocused(true);
           setActiveIndex(-1);
           setScrollTop(0);
           if (listRef.current) listRef.current.scrollTop = 0;
         }}
       />
-      {city && <span className="market-city-context">{cityLabel(city)}</span>}
       {expanded && (
-        <div id={listId} role="listbox" aria-label="City suggestions" className="market-city-list"
+        <ul id={listId} role="listbox" aria-label="Location suggestions" className="market-city-list"
           ref={listRef} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
-          <span className="market-city-ruler" ref={rulerRef} aria-hidden="true" />
-          <div role="presentation" style={{ height: matches.length * rowHeight }}>
+          <li role="presentation" aria-hidden="true" style={{ height: matches.length * rowHeight }}>
+            <span className="market-city-ruler" ref={rulerRef} />
+          </li>
             {matches.slice(start, end).map((place, index) => {
               const optionIndex = start + index;
               return (
-                <div
+                <li
                   key={place.id} id={`${listId}-${optionIndex}`} role="option"
                   aria-selected={activeIndex === optionIndex} aria-posinset={optionIndex + 1} aria-setsize={matches.length}
                   className="market-city-option" style={{ top: optionIndex * rowHeight + scrollTop - logicalScrollTop }}
@@ -142,162 +141,179 @@ export function CitySearch({ location, city, onLocationChange, onCityChange, dis
                   onClick={() => choose(place)}
                 >
                   <span>{place.name}</span>
-                  <small>{cityLabel(place)}</small>
-                </div>
+                  <small>{locationContext(place)}</small>
+                </li>
               );
             })}
-          </div>
-        </div>
+        </ul>
       )}
-      {searching && search?.text === query && search.error && (
-        <span className="market-city-context" role="status">City lookup is unavailable. You can still use the typed location.</span>
+      {selectedLocations.length > 0 && (
+        <ul className="market-selected-locations" aria-label="Selected locations">
+          {selectedLocations.map((place) => (
+            <li key={place.id}>
+              <button type="button" aria-label={`Remove ${place.name}, ${locationContext(place)}`}
+                onClick={() => onSelectionChange(selectedLocations.filter(({ id }) => id !== place.id))}>
+                {place.name} <span aria-hidden="true">×</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-      {searching && search?.text === query && !search.error && !matches.length && (
-        <span className="market-city-context" role="status">No matching city. You can still use the typed location.</span>
+      {searching && search?.text === text && search.error && (
+        <span className="market-city-context" role="status">Location lookup is temporarily unavailable.</span>
       )}
-    </div>
+      {searching && search?.text === text && !search.error && !matches.length && (
+        <span className="market-city-context" role="status">No more matching cities or states.</span>
+      )}
+    </fieldset>
   );
 }
 
-interface RadiusControlProps {
-  radiusKm: string;
-  onRadiusChange: (value: string) => void;
-  disabled?: boolean;
+function relativePoint(element: HTMLElement, clientX: number, clientY: number): Point {
+  const rect = element.getBoundingClientRect();
+  return { x: clientX - rect.left, y: clientY - rect.top };
 }
 
-export function RadiusControl({ radiusKm, onRadiusChange, disabled }: RadiusControlProps) {
-  const id = useId();
-  const valid = isValidRadius(radiusKm);
-  const sliderValue = valid ? Math.min(Number(radiusKm), SLIDER_MAX_KM) : SLIDER_MIN_KM;
-  return (
-    <div className="market-radius">
-      <div className="market-radius-heading">
-        <label htmlFor={id}>Search radius</label>
-        <div className="market-radius-number">
-          <input id={id} type="text" inputMode="numeric" aria-label="Search radius in kilometers"
-            aria-invalid={!disabled && !valid} aria-describedby={!disabled && !valid ? `${id}-hint` : undefined}
-            disabled={disabled} value={radiusKm} onChange={(event) => onRadiusChange(event.currentTarget.value)} />
-          <span aria-hidden="true">km</span>
-        </div>
-      </div>
-      <input className="market-radius-slider" type="range" min={SLIDER_MIN_KM} max={SLIDER_MAX_KM} step="1"
-        value={sliderValue} disabled={disabled} aria-label="Search radius slider in kilometers"
-        onChange={(event) => onRadiusChange(event.currentTarget.value)} />
-      {!disabled && !valid && <span id={`${id}-hint`} className="market-city-context" role="status">Enter a positive whole number.</span>}
-    </div>
-  );
+function gesture(points: Map<number, Point>) {
+  const [first, second] = points.values();
+  if (!second) return { center: first, span: 0 };
+  return {
+    center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
+    span: Math.hypot(first.x - second.x, first.y - second.y),
+  };
 }
 
-interface MarketMapProps {
-  city: City | null;
-  radiusKm: string;
-}
-
-export function MarketMap({ city, radiusKm }: MarketMapProps) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
+export function MarketMap({ selectedLocations }: { selectedLocations: GeoLocation[] }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const camera = useRef<Camera | undefined>(undefined);
+  const frame = useRef(0);
+  const pointers = useRef(new Map<number, Point>());
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
-  const [overview, setOverview] = useState<Boundaries>();
-  const [detail, setDetail] = useState<Boundaries>();
-  const [nearby, setNearby] = useState<{ cityId: number; radius: string; places: NearbyCity[]; error?: boolean }>();
-  const [mapError, setMapError] = useState(false);
-  const hasCity = Boolean(city);
-  const radius = isValidRadius(radiusKm) ? Number(radiusKm) : 0;
-  const viewport = useMemo(() => mapViewport(size, city ? radius : null), [size, city, radius]);
-  const project = useMemo(() => mapProjection(city), [city]);
-  const boundaries = city ? detail ?? overview : overview;
-  const path = useMemo(() => boundaries ? projectedBoundaries(boundaries, project) : null, [boundaries, project]);
-  const currentNearby = nearby?.cityId === city?.id && nearby?.radius === radiusKm ? nearby : undefined;
+  const [world, setWorld] = useState<Basemap>();
+  const [mapUnavailable, setMapUnavailable] = useState(false);
+  const [regions, setRegions] = useState(() => new Map<string, Map<string, Path2D>>());
+  const regionRequests = useRef(new Set<string>());
+  const land = useMemo(() => world ? mapPath(world.land) : null, [world]);
 
   useEffect(() => {
     let active = true;
-    loadMapData<Boundaries>("boundaries-110m.json.gz").then(
-      (value) => { if (active) setOverview(value); },
-      () => { if (active) setMapError(true); },
+    loadMapData<Basemap>("world.json.gz").then(
+      (data) => { if (active) setWorld(data); },
+      () => { if (active) setMapUnavailable(true); },
     );
     return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    if (!hasCity || detail) return;
-    let active = true;
-    loadMapData<Boundaries>("boundaries-10m.json.gz").then(
-      (value) => { if (active) setDetail(value); },
-      () => { if (active) setMapError(true); },
-    );
-    return () => { active = false; };
-  }, [hasCity, detail]);
+    for (const country of new Set(["IN", ...selectedLocations.map((place) => place.country)])) {
+      if (regionRequests.current.has(country)) continue;
+      regionRequests.current.add(country);
+      loadMapData<Record<string, Boundaries>>(`states/${country}.json.gz`).then((states) => {
+        const paths = new Map(Object.entries(states).map(([id, boundaries]) => [id, mapPath(boundaries)]));
+        setRegions((previous) => new Map(previous).set(country, paths));
+      }, () => { regionRequests.current.delete(country); });
+    }
+  }, [selectedLocations]);
 
   useEffect(() => {
-    if (!city) return;
-    let active = true;
-    findNearbyCities(city, radiusKm).then(
-      (places) => { if (active) setNearby({ cityId: city.id, radius: radiusKm, places }); },
-      () => { if (active) setNearby({ cityId: city.id, radius: radiusKm, places: [], error: true }); },
-    );
-    return () => { active = false; };
-  }, [city, radiusKm]);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
+    if (!canvas.current) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      setSize({ width, height });
     });
-    observer.observe(element);
+    observer.observe(canvas.current);
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (ref.current && size.width && size.height) drawMap(ref.current, size, path, viewport);
-  }, [size, path, viewport]);
+  function redraw() {
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      if (canvas.current && camera.current && size.width && size.height) {
+        drawMap(canvas.current, size, camera.current, land, regions, selectedLocations);
+      }
+    });
+  }
 
   useLayoutEffect(() => {
-    if (stage.current && currentNearby?.places.length) positionNearbyLabels(stage.current);
-  }, [currentNearby, size]);
+    if (!world || !size.width || !size.height) return;
+    const bounds = selectedLocations.length ? selectionBounds(selectedLocations) : world.india;
+    camera.current = fitCamera(bounds, size, camera.current?.scale);
+  }, [world, size, selectedLocations]);
 
-  const distanceFormat = useMemo(() => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }), []);
+  useEffect(() => {
+    redraw();
+    return () => { if (frame.current) cancelAnimationFrame(frame.current); };
+  });
+
+  function move(from: Point, to: Point, factor = 1) {
+    if (!camera.current) return;
+    camera.current = moveCamera(camera.current, size, from, to, factor);
+    redraw();
+  }
+
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!camera.current || !size.height) return;
+      event.preventDefault();
+      const anchor = relativePoint(element, event.clientX, event.clientY);
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? size.height
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(element).fontSize) : 1;
+      move(anchor, anchor, Math.exp(-event.deltaY * unit / size.height));
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  });
+
+  function beginPan(event: PointerEvent<HTMLCanvasElement>) {
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pointers.current.set(event.pointerId, relativePoint(event.currentTarget, event.clientX, event.clientY));
+  }
+
+  function drag(event: PointerEvent<HTMLCanvasElement>) {
+    if (!pointers.current.has(event.pointerId)) return;
+    const before = gesture(pointers.current);
+    pointers.current.set(event.pointerId, relativePoint(event.currentTarget, event.clientX, event.clientY));
+    const after = gesture(pointers.current);
+    move(before.center, after.center, before.span && after.span ? after.span / before.span : 1);
+  }
+
+  function release(event: PointerEvent<HTMLCanvasElement>) {
+    pointers.current.delete(event.pointerId);
+  }
+
+  function onMapKey(event: KeyboardEvent<HTMLCanvasElement>) {
+    if (!camera.current || !world) return;
+    const center = { x: size.width / 2, y: size.height / 2 };
+    const step = Math.sqrt(Math.min(size.width, size.height));
+    const offset = { ArrowUp: [0, step], ArrowDown: [0, -step], ArrowLeft: [step, 0], ArrowRight: [-step, 0] }[event.key];
+    if (offset) move(center, { x: center.x + offset[0], y: center.y + offset[1] });
+    else if (event.key === "+" || event.key === "=") move(center, center, Math.SQRT2);
+    else if (event.key === "-") move(center, center, Math.SQRT1_2);
+    else if (event.key === "Home") {
+      const bounds = selectedLocations.length ? selectionBounds(selectedLocations) : world.india;
+      camera.current = constrainCamera(fitCamera(bounds, size, camera.current.scale), size);
+      redraw();
+    } else return;
+    event.preventDefault();
+  }
 
   return (
     <figure className="market-map">
-      <div className="market-map-stage" ref={stage}>
-        <canvas ref={ref} aria-hidden="true" />
-        {city && size.width > 0 && (
-          <div className="market-map-marker market-map-marker-center" aria-hidden="true">
-            <span className="market-map-pin" />
-            <span className="market-map-label">{city.name}</span>
-          </div>
-        )}
-        {size.width > 0 && currentNearby?.places.map((place) => {
-          const { x, y } = viewport.position(project(place.longitude, place.latitude));
-          return (
-            <div className="market-map-marker market-map-marker-nearby" aria-hidden="true" key={place.id}
-              style={{ left: x, top: y }}>
-              <span className="market-map-dot" />
-              <span className="market-map-label">{place.name}</span>
-            </div>
-          );
-        })}
-        <div className="market-map-attribution">
-          <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
-          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"
-            aria-label="GeoNames data license, Creative Commons Attribution 4.0">CC BY 4.0</a>
-          <span aria-hidden="true">·</span>
-          <a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a>
-        </div>
-      </div>
-      <figcaption className="market-map-caption">
-        {!city && <span>Select a city to preview its search area.</span>}
-        {city && <span>{cityLabel(city)}{radius > 0 && ` · ${radiusKm} km radius`}</span>}
-        {Boolean(currentNearby?.places.length) && (
-          <ul aria-label="Nearby cities included in the search">
-            {currentNearby?.places.map((place) => (
-              <li key={place.id}><strong>{place.name}</strong> included · {distanceFormat.format(place.distanceKm)} km from center</li>
-            ))}
-          </ul>
-        )}
-        {mapError && <span role="status">Some map boundaries could not be loaded.</span>}
-        {currentNearby?.error && <span role="status">Nearby cities could not be loaded.</span>}
+      <canvas ref={canvas} tabIndex={0} aria-label="Location map. Use arrow keys to pan, plus or minus to zoom, and Home to recenter."
+        onPointerDown={beginPan} onPointerMove={drag} onPointerUp={release} onPointerCancel={release}
+        onLostPointerCapture={release} onKeyDown={onMapKey} />
+      {mapUnavailable && <span className="market-map-status" role="status">Map boundaries are temporarily unavailable.</span>}
+      <figcaption className="market-map-attribution">
+        <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer"
+          aria-label="GeoNames data license, Creative Commons Attribution 4.0">CC BY 4.0</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a>
       </figcaption>
     </figure>
   );

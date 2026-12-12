@@ -1,14 +1,11 @@
-import type { NearbyCity } from '../lib/geography';
+import type { GeoLocation } from '../lib/geography';
 
 export interface ScoutIntake {
   request?: string;
   role?: string;
   location?: string;
   country?: string;
-  radiusKm?: string;
-  latitude?: number;
-  longitude?: number;
-  nearbyCities?: NearbyCity[];
+  places?: Pick<GeoLocation, 'id' | 'name' | 'region' | 'country' | 'kind'>[];
   seniority?: string;
   workArrangement?: string;
   currency?: string;

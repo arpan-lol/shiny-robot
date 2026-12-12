@@ -20,7 +20,6 @@ NATURAL_EARTH = (
     "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.1/geojson"
 )
 OUTPUT = Path(__file__).resolve().parents[1] / "public" / "geodata"
-NEARBY_POPULATION = 100_000
 
 
 def download(cache, base, name):
@@ -43,19 +42,53 @@ def write_gzip(target, value):
         json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
 
 
+def read_features(cache, name):
+    return json.loads(download(cache, NATURAL_EARTH, name).read_text("utf-8"))["features"]
+
+
+def polygons_of(feature):
+    geometry = feature["geometry"]
+    if geometry["type"] == "Polygon":
+        return [geometry["coordinates"]]
+    return geometry["coordinates"]
+
+
+def bounds_of(polygons):
+    west, south, east, north = 180, 90, -180, -90
+    for polygon in polygons:
+        for ring in polygon:
+            for x, y in ring:
+                west, south, east, north = min(west, x), min(south, y), max(east, x), max(north, y)
+    return [west, south, east, north]
+
+
 def build_basemap(cache, destination):
-    for size in ("110m", "10m"):
-        filename = f"ne_{size}_admin_0_countries.geojson"
-        source = download(cache, NATURAL_EARTH, filename)
-        data = json.loads(source.read_text("utf-8"))
-        polygons = []
-        for feature in data["features"]:
-            geometry = feature["geometry"]
-            if geometry["type"] == "Polygon":
-                polygons.append(geometry["coordinates"])
-            elif geometry["type"] == "MultiPolygon":
-                polygons.extend(geometry["coordinates"])
-        write_gzip(destination / f"boundaries-{size}.json.gz", polygons)
+    features = read_features(cache, "ne_10m_admin_0_countries.geojson")
+    india = next(feature for feature in features if feature["properties"]["ADM0_A3"].upper() == "IND")
+    write_gzip(destination / "world.json.gz", {
+        "land": list(itertools.chain.from_iterable(map(polygons_of, features))),
+        "india": bounds_of(polygons_of(india)),
+    })
+
+    states = []
+    by_country = {}
+    for feature in read_features(cache, "ne_10m_admin_1_states_provinces.geojson"):
+        p = feature["properties"]
+        country, state_id = p["iso_a2"], p["adm1_code"]
+        if not country or len(country) != 2 or not country.isalpha() or not p["name"]:
+            continue
+        polygons = polygons_of(feature)
+        by_country.setdefault(country, {})[state_id] = polygons
+        names = {p[key] for key in ("name_en", "name", "gn_name") if p[key]}
+        names.update((p["name_alt"] or "").split("|"))
+        name = p["name_en"] or p["name"]
+        states.append([state_id, name, country, p["latitude"], p["longitude"],
+                       bounds_of(polygons), sorted(names - {""})])
+    shapes = destination / "states"
+    shapes.mkdir()
+    for country, boundaries in by_country.items():
+        write_gzip(shapes / f"{country}.json.gz", boundaries)
+    write_gzip(destination / "states.json.gz", states)
 
 
 def initial(name):
@@ -74,8 +107,6 @@ def build_catalogue(cache, destination, temp):
         countries = {row[0]: row[4] for row in tsv(source) if len(row) > 4}
 
     archive = download(cache, GEONAMES, "allCountries.zip")
-    nearby = {}
-
     def entries():
         with ZipFile(archive) as package, package.open("allCountries.txt") as file:
             for row in tsv(io.TextIOWrapper(file, "utf-8")):
@@ -86,8 +117,6 @@ def build_catalogue(cache, destination, temp):
                 population = int(row[14] or 0)
                 city = [city_id, name, regions.get(f"{country}.{row[10]}", ""), country,
                         float(row[4]), float(row[5]), population]
-                if population >= NEARBY_POPULATION and row[7] != "PPLX":
-                    nearby.setdefault(country, []).append(city)
                 keys = {initial(name), initial(ascii_name)} - {""}
                 entry = json.dumps([*city, ascii_name], ensure_ascii=False, separators=(",", ":"))
                 for key in keys:
@@ -114,7 +143,6 @@ def build_catalogue(cache, destination, temp):
                 stream.write("]")
 
     write_json(destination / "catalogue.json", {"countries": countries, "buckets": buckets})
-    write_gzip(destination / "major-cities.json.gz", nearby)
 
 
 def main():
