@@ -1,1 +1,113 @@
-export {};
+import type { NearbyCity } from '../lib/geography';
+
+export interface ScoutIntake {
+  request?: string;
+  role?: string;
+  location?: string;
+  country?: string;
+  radiusKm?: string;
+  latitude?: number;
+  longitude?: number;
+  nearbyCities?: NearbyCity[];
+  seniority?: string;
+  workArrangement?: string;
+  currency?: string;
+}
+
+export interface JobPosting {
+  id: string;
+  title: string;
+  company?: string | null;
+  location?: string | null;
+  url?: string | null;
+  description?: string | null;
+  salaryMin?: number | null;
+  salaryMax?: number | null;
+  salaryPredicted?: boolean | null;
+  created?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  cohorts?: string[];
+}
+
+export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; loadMore: true };
+
+type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable';
+
+type EventPayloads = {
+  run: { threadId: string };
+  questions: { questions: string[] };
+  job: JobPosting;
+  end: { status: EndStatus; hasMore: boolean; message?: string };
+};
+
+export type RunEvent = {
+  [Name in keyof EventPayloads]: { name: Name; data: EventPayloads[Name] }
+}[keyof EventPayloads];
+
+function parseEvent(name: string, data: string[]): RunEvent | undefined {
+  switch (name) {
+    case 'run':
+    case 'questions':
+    case 'job':
+    case 'end':
+      if (data.length) return { name, data: JSON.parse(data.join('\n')) };
+      break;
+  }
+}
+
+export async function* streamRun(request: RunRequest, signal: AbortSignal): AsyncGenerator<RunEvent> {
+  const response = await fetch('/api/runs/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (!response.ok) throw new Error(`The scout could not start the stream (HTTP ${response.status}).`);
+  if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    throw new Error('The scout did not receive an event stream.');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let name = '';
+  let data: string[] = [];
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+
+      // Keep a trailing CR until the next chunk can distinguish CR from CRLF.
+      const newline = done ? /\r\n|\r|\n/ : /\r\n|\r(?!$)|\n/;
+      let boundary: RegExpExecArray | null;
+      while ((boundary = newline.exec(buffer))) {
+        const line = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+
+        if (!line) {
+          const event = parseEvent(name, data);
+          name = '';
+          data = [];
+          if (!event) continue;
+
+          yield event;
+          if (event.name === 'questions' || event.name === 'end') return;
+          continue;
+        }
+
+        const [field] = line.split(':', 1);
+        const content = line.length === field.length ? '' : line.slice(field.length + 1).replace(/^ /, '');
+        if (field === 'event') name = content;
+        if (field === 'data') data.push(content);
+      }
+
+      if (done) throw new Error('The stream ended before the scout finished the request.');
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
