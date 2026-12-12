@@ -3,7 +3,7 @@
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from html import escape
 from urllib.parse import quote as url_quote
 
@@ -55,6 +55,11 @@ seniority and work arrangement, omit geography and give only keywords. Do not
 suggest a changed geography or treat absent pay as a reason to broaden. Leave
 broader_keywords null when analysing a batch if the rest of the sample is not shown.
 Do not infer candidate supply, time to hire or market-wide rates from postings.
+Set more_evidence_reason to a concise evidence gap that another page in the
+same market could realistically resolve, or null if more retrieval would not
+improve the brief. Use the earlier evidence counts for context. Only request
+another page when more_pages_available is true. Never use absent pay or unknown
+candidate supply alone to justify paging.
 """
 
 _CURRENCY_MARKERS = {
@@ -98,14 +103,41 @@ class Extraction(BaseModel):
     hiring_patterns: list[Finding]
     pay: list[PayObservation]
     broader_keywords: NonBlank | None = None
+    more_evidence_reason: NonBlank | None = None
 
 
-@tool(args_schema=Extraction)
+class EvidenceArguments(BaseModel):
+    jobId: str
+    quote: str
+
+
+class FindingArguments(BaseModel):
+    label: str
+    evidence: list[EvidenceArguments]
+
+
+class PayArguments(EvidenceArguments):
+    currency: str
+    period: PayPeriod
+    minimum: float
+    maximum: float
+
+
+class ExtractionArguments(BaseModel):
+    skills: list[FindingArguments]
+    hiring_patterns: list[FindingArguments]
+    pay: list[PayArguments]
+    broader_keywords: str | None
+    more_evidence_reason: str | None
+
+
+@tool(args_schema=ExtractionArguments)
 def record_evidence(
-    skills: list[Finding],
-    hiring_patterns: list[Finding],
-    pay: list[PayObservation],
-    broader_keywords: str | None = None,
+    skills: list[FindingArguments],
+    hiring_patterns: list[FindingArguments],
+    pay: list[PayArguments],
+    broader_keywords: str | None,
+    more_evidence_reason: str | None,
 ) -> None:
     """Submit evidence extracted from the supplied postings."""
 
@@ -233,70 +265,48 @@ def _resolve_citation(evidence: JobEvidence, batch: dict[str, dict]) -> bool:
     return True
 
 
-def _evidence_items(value: object) -> Iterator[object]:
-    if not isinstance(value, list):
-        return
-    for index, item in enumerate(value):
-        if isinstance(item, dict) and item.keys() == {"jobId"} and index + 1 < len(value):
-            following = value[index + 1]
-            if isinstance(following, dict) and following.keys() == {"quote"}:
-                # The model can emit the two fields in adjacent objects.
-                yield {**item, **following}
-                continue
-        yield item
-
-
-def _parse_findings(value: object, batch: dict[str, dict]) -> list[Finding]:
-    if not isinstance(value, list):
-        return []
+def _verify_findings(values: list[FindingArguments], batch: dict[str, dict]) -> list[Finding]:
     findings = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
+    for item in values:
         evidence = []
-        for candidate in _evidence_items(item.get("evidence")):
+        for candidate in item.evidence:
             try:
-                citation = JobEvidence.model_validate(candidate)
+                citation = JobEvidence.model_validate(candidate.model_dump())
             except ValidationError:
                 continue
             if _resolve_citation(citation, batch):
                 evidence.append(citation)
         try:
-            finding = Finding.model_validate({"label": item.get("label"), "evidence": evidence})
+            finding = Finding(label=item.label, evidence=evidence)
         except ValidationError:
             continue
         findings.append(finding)
     return findings
 
 
-def _parse_extraction(args: dict, batch: dict[str, dict]) -> Extraction:
-    skills = _parse_findings(args.get("skills"), batch)
-    patterns = _parse_findings(args.get("hiring_patterns"), batch)
+def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Extraction:
+    skills = _verify_findings(args.skills, batch)
+    patterns = _verify_findings(args.hiring_patterns, batch)
     pay = []
-    candidates = args.get("pay")
-    if isinstance(candidates, list):
-        for candidate in candidates:
-            try:
-                observation = PayObservation.model_validate(candidate)
-            except ValidationError:
-                continue
-            if _resolve_citation(observation, batch):
-                pay.append(observation)
+    for candidate in args.pay:
+        try:
+            observation = PayObservation.model_validate(candidate.model_dump())
+        except ValidationError:
+            continue
+        if _resolve_citation(observation, batch):
+            pay.append(observation)
 
-    if not (skills or patterns or pay):
-        # Only a well-formed, explicitly empty submission can establish that
-        # the model found no evidence in the batch.
-        empty = Extraction.model_validate(args)
-        if empty.skills or empty.hiring_patterns or empty.pay:
-            raise ValueError("No citations matched the analysis batch")
-        return empty
+    if not (skills or patterns or pay) and (args.skills or args.hiring_patterns or args.pay):
+        raise ValueError("No citations matched the analysis batch")
 
-    suggestion = args.get("broader_keywords")
+    suggestion = args.broader_keywords
+    gap = args.more_evidence_reason
     return Extraction(
         skills=skills,
         hiring_patterns=patterns,
         pay=pay,
         broader_keywords=suggestion if isinstance(suggestion, str) and suggestion.strip() else None,
+        more_evidence_reason=gap if gap and gap.strip() else None,
     )
 
 
@@ -310,7 +320,9 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
     messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     await trace_event("analysis.input", payload)
     try:
-        decision = await model.bind_tools([record_evidence], tool_choice="required").ainvoke(messages)
+        decision = await model.bind_tools(
+            [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
+        ).ainvoke(messages)
     except Exception as error:
         await trace_event("analysis.error", error)
         if not _context_limit(error):
@@ -326,7 +338,7 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
                 if call["name"] != record_evidence.name:
                     raise ValueError("Unexpected analysis tool")
                 await trace_event("tool.call", call)
-                result = _parse_extraction(call["args"], batch)
+                result = _verify_extraction(ExtractionArguments.model_validate(call["args"]), batch)
             except (AttributeError, KeyError, ValidationError, ValueError) as error:
                 await trace_event("analysis.error", error)
                 raise AnalysisError("The model did not return usable posting evidence.") from error
@@ -386,15 +398,20 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         "Skill counts measure verified mentions in the available posting text. The full requirements may be longer.",
         "Pay bands use comparable advertised base pay in the same currency and pay period.",
     ]
-    if has_more:
-        assumptions.append("The provider has further results outside this snapshot.")
+    if stop := state.get("retrieval_stop"):
+        assumptions.append(stop)
+    else:
+        assumptions.append("The provider may have further results outside this snapshot.")
+    skipped = [cohort["label"] for cohort in state["cohorts"] if not cohort.get("searched", True)]
+    if skipped:
+        assumptions.append(f"No successful page was retrieved for {', '.join(skipped)}.")
     if message := outcome.get("message"):
         assumptions.append(message)
     return RunNotes(
         postingCount=len(state["jobs"]),
         morePagesAvailable=has_more,
         keywords=state["search_keywords"],
-        markets=[cohort["label"] for cohort in state["cohorts"]],
+        markets=[cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
         clarifications=[ClarificationRecord(**item) for item in state.get("history", [])],
         assumptions=assumptions,
     )
@@ -510,13 +527,21 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
 
 async def analyse_postings(
     model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
-) -> AnalysisBrief:
+) -> tuple[AnalysisBrief, list[dict]]:
     jobs = state["jobs"]
-    postings = list(jobs.values())
+    analysed_ids = set(state.get("analysed_job_ids", []))
+    postings = [job for job_id, job in jobs.items() if job_id not in analysed_ids]
+    previous = [Extraction.model_validate(item) for item in state.get("extracted_evidence", [])]
     context = {
         "keywords": state["search_keywords"],
-        "markets": [cohort["label"] for cohort in state["cohorts"]],
-        "retrieved_posting_count": len(postings),
+        "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
+        "retrieved_posting_count": len(jobs),
+        "previous_evidence": {
+            "postings": len(analysed_ids),
+            "skill_findings": sum(len(item.skills) for item in previous),
+            "hiring_pattern_findings": sum(len(item.hiring_patterns) for item in previous),
+            "pay_observations": sum(len(item.pay) for item in previous),
+        },
         "more_pages_available": state.get("outcome", {}).get("hasMore", False),
         "constraints": {
             key: state["request"][key]
@@ -524,9 +549,10 @@ async def analyse_postings(
             if key in state.get("request", {})
         },
     }
-    extractions = []
+    new_extractions = []
     for offset in range(0, len(postings), ASSIGNMENT_BATCH_SIZE):
-        extractions.extend(await _extract(model, postings[offset:offset + ASSIGNMENT_BATCH_SIZE], context))
+        new_extractions.extend(await _extract(model, postings[offset:offset + ASSIGNMENT_BATCH_SIZE], context))
+    extractions = [*previous, *new_extractions]
 
     if on_summarizing is not None:
         on_summarizing()
@@ -534,6 +560,7 @@ async def analyse_postings(
     patterns = _findings([finding for result in extractions for finding in result.hiring_patterns], jobs)
     salary = _salary([item for result in extractions for item in result.pay], jobs)
     suggestion = extractions[0].broader_keywords if len(extractions) == 1 else None
+    gap = next((item.more_evidence_reason for item in (new_extractions or previous) if item.more_evidence_reason), None)
     if suggestion and " ".join(suggestion.casefold().split()) == " ".join(context["keywords"].casefold().split()):
         suggestion = None
     notes = _run_notes(state)
@@ -555,7 +582,8 @@ async def analyse_postings(
         hiringOutlook=outlook,
         hiringDifficulty=HiringDifficulty(message=f"{outlook.label}. {outlook.reason}"),
         broaderKeywords=suggestion,
+        moreEvidenceReason=gap if context["more_pages_available"] else None,
         markdown="",
     )
     brief.markdown = _markdown(brief, jobs)
-    return brief
+    return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]

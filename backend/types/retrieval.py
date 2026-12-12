@@ -184,9 +184,11 @@ class AnalysisBrief(BaseModel):
     hiring_difficulty: HiringDifficulty = Field(alias="hiringDifficulty")
     broader_keywords: NonBlank | None = Field(default=None, alias="broaderKeywords")
     markdown: str
+    more_evidence_reason: str | None = Field(default=None, alias="moreEvidenceReason")
 
 
 class Cohort(TypedDict):
+    searched: NotRequired[bool]
     label: str
     country: str
     location: str | None
@@ -207,6 +209,10 @@ class Clarification(TypedDict):
 
 
 class RetrievalState(TypedDict, total=False):
+    provider_calls: int
+    analysed_job_ids: list[str]
+    extracted_evidence: list[dict]
+    retrieval_stop: str | None
     request: dict
     history: list[Clarification]
     questions: list[str]
