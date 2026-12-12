@@ -55,15 +55,17 @@ function EmployerMark({ posting }: { posting: RunPosting }) {
   </span>;
 }
 
-function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting[]; selectedId: string | null; onClose: () => void }) {
+type PostingEvidence = { jobId: string; quote: string; label: string };
+
+function PostingDialog({ postings, selectedId, grid, evidence, onReadMore, onClose }: { postings: RunPosting[]; selectedId: string | null; grid: boolean; evidence: PostingEvidence[]; onReadMore: (id: string) => void; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   useLayoutEffect(() => {
-    if (selectedId && dialog.current) {
+    if ((selectedId || grid) && dialog.current) {
       const wasClosed = !dialog.current.open;
       if (wasClosed) dialog.current.showModal();
-      const selected = dialog.current.querySelector<HTMLElement>(`#source-${CSS.escape(selectedId)}`);
+      const selected = selectedId ? dialog.current.querySelector<HTMLElement>(`#source-${CSS.escape(selectedId)}`) : null;
       selected?.scrollIntoView({ block: 'nearest' });
       selected?.focus({ preventScroll: true });
       if (wasClosed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -72,28 +74,29 @@ function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting
       }
     }
     else if (dialog.current?.open) dialog.current.close();
-    return () => { if (dialog.current?.open) dialog.current.close(); };
-  }, [selectedId]);
+  }, [selectedId, grid]);
+
+  useEffect(() => () => { if (dialog.current?.open) dialog.current.close(); }, []);
 
   useEffect(() => setExpandedIds(new Set()), [selectedId]);
 
-  return <dialog ref={dialog} className="posting-dialog" aria-labelledby="posting-dialog-title" onClose={onClose} onClick={(event) => {
+  return <dialog ref={dialog} className={`posting-dialog${grid ? ' is-grid' : ' is-single'}`} aria-labelledby="posting-dialog-title" onClose={onClose} onClick={(event) => {
     if (event.target === dialog.current) dialog.current?.close();
   }}>
     <header className="posting-dialog-header">
-      <h2 id="posting-dialog-title">Matching roles</h2>
+      <h2 id="posting-dialog-title">{grid ? 'Matching roles' : postings.find((posting) => posting.id === selectedId)?.title ?? 'Job posting'}</h2>
       <button className="icon-button" type="button" aria-label="Close posting" onClick={() => dialog.current?.close()}>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
       </button>
     </header>
     <div className="posting-dialog-body">
-      <div className="posting-dialog-grid">{postings.map((posting) => {
+      <div className="posting-dialog-grid">{postings.filter((posting) => grid || posting.id === selectedId).map((posting) => {
         const href = safeHref(posting.url);
         const expanded = expandedIds.has(posting.id);
         return <article className="posting-dialog-card" key={posting.id} id={`source-${posting.id}`} tabIndex={-1}>
-          <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{posting.title}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
-          {posting.description && <div className="posting-dialog-card-copy"><p className={expanded ? '' : 'is-clamped'}>{posting.description}</p>
-            <button type="button" className="text-action" aria-expanded={expanded} onClick={() => setExpandedIds((ids) => { const next = new Set(ids); if (next.has(posting.id)) next.delete(posting.id); else next.add(posting.id); return next; })}>{expanded ? 'Read less' : 'Read more'}</button>
+          <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{renderEvidenceDescription(posting.title, posting.id, evidence)}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
+          {posting.description && <div className="posting-dialog-card-copy"><p className={expanded ? '' : 'is-clamped'}>{renderEvidenceDescription(posting.description, posting.id, evidence)}</p>
+            <button type="button" className="text-action" aria-expanded={grid ? undefined : expanded} onClick={() => grid ? onReadMore(posting.id) : setExpandedIds((ids) => { const next = new Set(ids); if (next.has(posting.id)) next.delete(posting.id); else next.add(posting.id); return next; })}>{grid ? 'Read more' : expanded ? 'Read less' : 'Read more'}</button>
           </div>}
           <footer className="posting-dialog-card-foot"><span>{posting.source ?? posting.employer}{posting.publishedAt ? ` · ${new Date(posting.publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : ''}</span>{href && <a className="view-posting" href={href} target="_blank" rel="noreferrer">View <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4 8 12M14 11v5H4V6h5" /></svg></a>}</footer>
         </article>;
@@ -102,14 +105,45 @@ function PostingDialog({ postings, selectedId, onClose }: { postings: RunPosting
   </dialog>;
 }
 
+function renderEvidenceDescription(description: string, jobId: string, evidence: PostingEvidence[]) {
+  const spans = evidence.filter((item) => item.jobId === jobId && item.quote).flatMap((item) => {
+    const matches: { start: number; end: number; quote: string; label: string }[] = [];
+    let start = description.indexOf(item.quote);
+    while (start >= 0) {
+      matches.push({ start, end: start + item.quote.length, quote: item.quote, label: item.label });
+      start = description.indexOf(item.quote, start + item.quote.length);
+    }
+    return matches;
+  }).sort((a, b) => a.start - b.start || b.end - a.end);
+  const accepted: typeof spans = [];
+  for (const span of spans) if (!accepted.some((prior) => span.start < prior.end && span.end > prior.start)) accepted.push(span);
+  if (!accepted.length) return description;
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  accepted.forEach((span, index) => {
+    if (span.start > cursor) nodes.push(description.slice(cursor, span.start));
+    nodes.push(<mark className="posting-evidence-mark" key={`${span.start}-${index}`}><span className="posting-evidence-label">{span.label}</span>{span.quote}</mark>);
+    cursor = span.end;
+  });
+  if (cursor < description.length) nodes.push(description.slice(cursor));
+  return nodes;
+}
+
+function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () => void }) {
+  const [failed, setFailed] = useState(false);
+  return <button className="source-citation" type="button" title={posting.source ?? posting.employer} onClick={onOpen} aria-haspopup="dialog" aria-label={`Open source posting: ${posting.title} at ${posting.employer}`}>
+    {posting.logoUrl && !failed ? <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} /> : <span className="source-citation-fallback" aria-hidden="true">{initials(posting.source ?? posting.employer)}</span>}
+    <span>{posting.source ?? posting.employer}</span>
+  </button>;
+}
+
 function EvidenceList({ evidence, postings, openPosting }: { evidence: { jobId: string; quote: string }[]; postings: RunPosting[]; openPosting: (id: string) => void }) {
-  return <ul className="report-evidence">{evidence.map((item, index) => {
-    const posting = postings.find(({ id }) => id === item.jobId);
-    return <li key={`${item.jobId}-${index}`}>
-      <blockquote>“{item.quote}”</blockquote>
-      {posting && <button type="button" className="text-action" onClick={() => openPosting(posting.id)}>{posting.title} · {posting.employer}</button>}
-    </li>;
-  })}</ul>;
+  const sources = new Set(evidence.map(({ jobId }) => jobId));
+  const matched = postings.filter(({ id }) => sources.has(id));
+  if (!matched.length) return null;
+  return <ul className="report-evidence">{matched.map((posting) =>
+    <li key={posting.id}><SourceCitation posting={posting} onOpen={() => openPosting(posting.id)} /></li>
+  )}</ul>;
 }
 
 function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; onBroaden?: () => void; broadening?: boolean; openPosting: (id: string) => void }) {
@@ -159,6 +193,7 @@ function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting
 
 export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening = false, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string) => Promise<void> | void; onMore?: () => void; onBroaden?: () => void; broadening?: boolean; moreBusy?: boolean; replaying?: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [gridOpen, setGridOpen] = useState(false);
   const [answer, setAnswer] = useState('');
   const [answering, setAnswering] = useState(false);
   const queueRef = useRef<HTMLDivElement>(null);
@@ -208,6 +243,17 @@ export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening
   const shownCount = visiblePostings.length > fitCount ? Math.max(1, Math.floor((queueWidth - overflowWidth) / (cardWidth + 12))) : visiblePostings.length;
   const queuePostings = visiblePostings.slice(0, shownCount);
   const overflowCount = visiblePostings.length - queuePostings.length;
+  const postingEvidence: PostingEvidence[] = [];
+  const addEvidence = (items: { jobId: string; quote: string }[] | undefined, label: string) => items?.forEach((item) => postingEvidence.push({ ...item, label }));
+  const analysis = run.analysis;
+  if (analysis) {
+    analysis.recommendations?.topSkills.forEach((item) => addEvidence(item.evidence, item.label));
+    analysis.skills.forEach((item) => addEvidence(item.evidence, item.label));
+    analysis.hiringPatterns.forEach((item) => addEvidence(item.evidence, item.label));
+    analysis.salary.groups.forEach((item) => addEvidence(item.evidence, 'Advertised pay'));
+    analysis.recommendations?.titles.forEach((item) => addEvidence(item.evidence, 'Advertised title'));
+    analysis.recommendations?.payBands.forEach((item) => addEvidence(item.evidence, 'Advertised pay'));
+  }
 
   useLayoutEffect(() => {
     const cards = queueRef.current?.querySelectorAll<HTMLButtonElement>('.posting-queue-card');
@@ -232,7 +278,7 @@ export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening
 
   return <main className="run-workspace">
     <header className="run-topline">
-      <a className="run-back-link" href="/runs/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>All runs</a>
+      <a className="run-back-link" href="/#runs"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>All runs</a>
     </header>
 
     <div className="run-detail-grid">
@@ -253,11 +299,11 @@ export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening
           <span className="posting-card-title">{posting.title}</span>
           <span className="posting-card-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
         </button>)}
-        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => setSelectedId(visiblePostings[0]?.id ?? null)} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
+        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelectedId(null); setGridOpen(true); }} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
-      {run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
+      {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} onBroaden={onBroaden} broadening={broadening} openPosting={setSelectedId} />}
-    <PostingDialog postings={visiblePostings} selectedId={selectedId} onClose={() => setSelectedId(null)} />
+    <PostingDialog postings={visiblePostings} selectedId={selectedId} grid={gridOpen} evidence={postingEvidence} onReadMore={(id) => { setGridOpen(false); setSelectedId(id); }} onClose={() => { setSelectedId(null); setGridOpen(false); }} />
   </main>;
 }

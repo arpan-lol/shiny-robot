@@ -94,6 +94,7 @@
 .icon-button:hover { background: #f3f6fb; }
 .posting-dialog-body { padding: clamp(1.25rem, 4vw, 2.8rem); }
 .posting-dialog-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.posting-dialog.is-single .posting-dialog-grid { grid-template-columns: minmax(0, 1fr); max-width: 54rem; margin-inline: auto; }
 .posting-dialog-card { display: flex; flex-direction: column; min-width: 0; gap: .85rem; padding: 1rem; border: 1px solid var(--run-line); border-radius: 1rem; scroll-margin-block-start: 5rem; }
 .posting-dialog-card:focus { outline: 3px solid #6d93ff; outline-offset: 3px; }
 .posting-dialog-card-head { display: flex; align-items: flex-start; gap: .75rem; }
@@ -117,8 +118,13 @@
 .report-finding { margin-block: .9rem; }
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
-.report-evidence { display: grid; gap: .6rem; margin: .6rem 0; padding-left: 1.1rem; }
-.report-evidence blockquote { margin: 0; color: var(--run-muted); overflow-wrap: anywhere; }
+.report-evidence { display: flex; flex-wrap: wrap; gap: .45rem; margin: .6rem 0; padding: 0; list-style: none; }
+.source-citation { display: inline-flex; max-width: min(100%, 14rem); align-items: center; gap: .4rem; margin-top: .45rem; padding: .2rem .5rem .2rem .25rem; overflow: hidden; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c !important; font-size: .73rem !important; font-weight: 580; cursor: pointer; }
+.source-citation img, .source-citation-fallback { display: grid; width: 1.05rem; height: 1.05rem; flex: 0 0 auto; place-items: center; border-radius: 50%; object-fit: contain; background: #f1f4fa; color: #46536c; font-size: .52rem; font-weight: 700; }
+.source-citation > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.posting-evidence-mark { position: relative; padding: .08em .1em; border-radius: .2em; background: #fff0b8; color: inherit; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.posting-evidence-label { display: inline-block; margin-right: .25em; color: #77520a; font-size: .68em; font-weight: 700; letter-spacing: .01em; vertical-align: .12em; }
 .report-note { margin-top: 1rem !important; color: var(--run-muted); }
 .posting-dialog-title-block { padding-bottom: 1.4rem; border-bottom: 1px solid #e7ebf2; }
 .posting-dialog-title-block h2 { max-width: 26ch; font-size: clamp(1.65rem, 3vw, 2.6rem); font-weight: 680; letter-spacing: -.045em; line-height: 1.12; }

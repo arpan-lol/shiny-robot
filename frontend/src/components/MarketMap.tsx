@@ -260,6 +260,9 @@ export function MarketMap({
         delete next.glyphs;
         for (const layer of next.layers) {
           if (layer.type === "symbol" && layer.layout) layer.layout["text-font"] = ["Geist", "sans-serif"];
+          if (layer.type === "symbol" && layer.layout?.["icon-image"] && layer.paint) {
+            layer.paint = { ...layer.paint, "icon-opacity": 0 };
+          }
           if (layer.id === "background" && layer.type === "background") layer.paint = { ...layer.paint, "background-color": "#e6f1f1" };
           if (layer.id === "water" && layer.type === "fill") layer.paint = { ...layer.paint, "fill-color": "#d7e9eb" };
           if (layer.id === "landcover_wood" && layer.type === "fill") layer.paint = { ...layer.paint, "fill-color": "#e4eee3" };
