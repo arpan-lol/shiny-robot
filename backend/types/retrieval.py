@@ -102,6 +102,15 @@ class Finding(BaseModel):
     evidence: list[JobEvidence] = Field(min_length=1)
 
 
+EvidenceConfidence = Literal["High", "Medium", "Low"]
+
+
+class ReportFinding(Finding):
+    model_config = ConfigDict(serialize_by_alias=True)
+    posting_count: int | None = Field(default=None, alias="postingCount")
+    confidence: EvidenceConfidence | None = None
+
+
 PayPeriod = Literal["hour", "day", "week", "month", "year"]
 
 
@@ -114,6 +123,7 @@ class SalaryGroup(BaseModel):
     minimum: PositiveFloat
     maximum: PositiveFloat
     evidence: list[JobEvidence]
+    confidence: EvidenceConfidence | None = None
 
 
 class SalaryBrief(BaseModel):
@@ -126,14 +136,51 @@ class HiringDifficulty(BaseModel):
     message: NonBlank
 
 
+class ObservedDemand(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    posting_count: int = Field(alias="postingCount")
+    employer_count: int = Field(alias="employerCount")
+
+
+class HiringOutlook(BaseModel):
+    label: Literal["Favourable", "Competitive", "Hard to fill", "Insufficient evidence"]
+    reason: NonBlank
+
+
+class Recommendations(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    titles: list[ReportFinding]
+    pay_bands: list[SalaryGroup] = Field(alias="payBands")
+    top_skills: list[ReportFinding] = Field(alias="topSkills")
+
+
+class ClarificationRecord(BaseModel):
+    questions: list[NonBlank]
+    answer: NonBlank
+
+
+class RunNotes(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    posting_count: int = Field(alias="postingCount")
+    more_pages_available: bool = Field(alias="morePagesAvailable")
+    keywords: NonBlank
+    markets: list[NonBlank]
+    clarifications: list[ClarificationRecord]
+    assumptions: list[NonBlank]
+
+
 class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
     brief: NonBlank
-    skills: list[Finding]
-    hiring_patterns: list[Finding] = Field(alias="hiringPatterns")
+    skills: list[ReportFinding]
+    hiring_patterns: list[ReportFinding] = Field(alias="hiringPatterns")
     salary: SalaryBrief
+    recommendations: Recommendations | None = None
+    run_notes: RunNotes | None = Field(default=None, alias="runNotes")
+    observed_demand: ObservedDemand | None = Field(default=None, alias="observedDemand")
+    hiring_outlook: HiringOutlook | None = Field(default=None, alias="hiringOutlook")
     hiring_difficulty: HiringDifficulty = Field(alias="hiringDifficulty")
     broader_keywords: NonBlank | None = Field(default=None, alias="broaderKeywords")
     markdown: str

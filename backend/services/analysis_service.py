@@ -3,7 +3,7 @@
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from html import escape
 from urllib.parse import quote as url_quote
 
@@ -14,12 +14,19 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, ValidationError
 from backend.services.trace_service import trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
+    ClarificationRecord,
+    EvidenceConfidence,
     Finding,
     HiringDifficulty,
+    HiringOutlook,
     JobEvidence,
     NonBlank,
+    ObservedDemand,
     PayPeriod,
+    Recommendations,
+    ReportFinding,
     RetrievalState,
+    RunNotes,
     SalaryBrief,
     SalaryGroup,
 )
@@ -144,9 +151,26 @@ def _valid_pay(observation: PayObservation, jobs: dict[str, dict]) -> bool:
     )
 
 
+def _employer_names(jobs: Iterable[dict]) -> set[str]:
+    return {
+        " ".join(company.casefold().split())
+        for job in jobs
+        if (company := job.get("company")) and company.strip()
+    }
+
+
+def _confidence(job_ids: Iterable[str], jobs: dict[str, dict]) -> EvidenceConfidence:
+    distinct_ids = set(job_ids)
+    if len(distinct_ids) == 1:
+        return "Low"
+    if len(_employer_names(jobs[job_id] for job_id in distinct_ids)) > 1:
+        return "High"
+    return "Medium"
+
+
 def _findings(
     findings: list[Finding], jobs: dict[str, dict], *, literal_label: bool = False
-) -> list[Finding]:
+) -> list[ReportFinding]:
     labels: dict[str, str] = {}
     evidence_by_label: dict[str, dict[str, JobEvidence]] = defaultdict(dict)
     for finding in findings:
@@ -158,7 +182,15 @@ def _findings(
             if literal_label and not re.search(rf"(?<!\w){re.escape(key)}(?!\w)", " ".join(evidence.quote.casefold().split())):
                 continue
             evidence_by_label[key].setdefault(evidence.job_id, evidence)
-    result = [Finding(label=labels[key], evidence=list(evidence.values())) for key, evidence in evidence_by_label.items()]
+    result = [
+        ReportFinding(
+            label=labels[key],
+            evidence=list(evidence.values()),
+            postingCount=len(evidence),
+            confidence=_confidence(evidence, jobs),
+        )
+        for key, evidence in evidence_by_label.items()
+    ]
     return sorted(result, key=lambda finding: (-len(finding.evidence), finding.label.casefold()))
 
 
@@ -185,6 +217,7 @@ def _salary(pay: list[PayObservation], jobs: dict[str, dict]) -> SalaryBrief:
             minimum=min(item.minimum for item in comparable),
             maximum=max(item.maximum for item in comparable),
             evidence=[JobEvidence(jobId=item.job_id, quote=item.quote) for item in comparable],
+            confidence=_confidence((item.job_id for item in comparable), jobs),
         ))
     return SalaryBrief(status="comparable" if groups else "insufficient", groups=groups)
 
@@ -313,6 +346,85 @@ def _markdown_text(value: str) -> str:
     return re.sub(r"([\\\u0060*_#\[\]])", r"\\\1", escape(value, quote=False))
 
 
+def _postings(count: int) -> str:
+    return f"{count} {'posting' if count == 1 else 'postings'}"
+
+
+def _pay_band(group: SalaryGroup) -> str:
+    minimum = int(group.minimum) if group.minimum.is_integer() else group.minimum
+    maximum = int(group.maximum) if group.maximum.is_integer() else group.maximum
+    return f"{group.currency} {minimum:,} to {maximum:,} per {group.period}"
+
+
+def _leading_findings(findings: list[ReportFinding]) -> list[ReportFinding]:
+    highest = max((len(finding.evidence) for finding in findings), default=0)
+    return [finding for finding in findings if len(finding.evidence) == highest]
+
+
+def _recommendations(jobs: dict[str, dict], skills: list[ReportFinding], salary: SalaryBrief) -> Recommendations:
+    posted_titles = [
+        Finding(label=job["title"], evidence=[JobEvidence(jobId=job_id, quote=job["title"])])
+        for job_id, job in jobs.items()
+    ]
+    return Recommendations(
+        titles=_leading_findings(_findings(posted_titles, jobs)),
+        payBands=salary.groups,
+        topSkills=_leading_findings(skills),
+    )
+
+
+def _run_notes(state: RetrievalState) -> RunNotes:
+    outcome = state.get("outcome", {})
+    has_more = outcome.get("hasMore", False)
+    assumptions = [
+        "Each provider posting ID is counted once, including when it appears in multiple searched areas.",
+        "The count covers the retrieved sample from the job source.",
+        "Employer counts use names as advertised, with differences in capitalisation and spacing combined.",
+        "Finding confidence reflects citation support. High findings have verified citations from multiple named employers. "
+        "Medium findings recur across postings without multiple named employers. Low findings have a single supporting posting.",
+        "A posting can appear in the search for a nearby area or a remote role. The searched areas describe the query scope.",
+        "Skill counts measure verified mentions in the available posting text. The full requirements may be longer.",
+        "Pay bands use comparable advertised base pay in the same currency and pay period.",
+    ]
+    if has_more:
+        assumptions.append("The provider has further results outside this snapshot.")
+    if message := outcome.get("message"):
+        assumptions.append(message)
+    return RunNotes(
+        postingCount=len(state["jobs"]),
+        morePagesAvailable=has_more,
+        keywords=state["search_keywords"],
+        markets=[cohort["label"] for cohort in state["cohorts"]],
+        clarifications=[ClarificationRecord(**item) for item in state.get("history", [])],
+        assumptions=assumptions,
+    )
+
+
+def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: list[ReportFinding], salary: SalaryBrief) -> str:
+    scope = ", ".join(notes.markets)
+    scope_summary = f"The search for {role} in {scope}"
+    if role.casefold() != notes.keywords.casefold():
+        scope_summary += f" used the keywords “{notes.keywords}” and"
+    sentences = [f"{scope_summary} retrieved {_postings(notes.posting_count)}."]
+    for label, findings in (("skill", skills), ("hiring pattern", patterns)):
+        if not findings:
+            continue
+        leader, *tied = _leading_findings(findings)
+        count = _postings(len(leader.evidence))
+        if tied:
+            leader_label = f"{leader.label} and {len(tied)} other {'finding' if len(tied) == 1 else 'findings'}"
+            sentences.append(f"{leader_label} tied for the most cited {label} at {count} each.")
+        else:
+            sentences.append(f"{leader.label} was the most cited {label}, supported by {count}.")
+    if not (skills and patterns):
+        if salary.groups:
+            periods = ", ".join(f"{group.currency} per {group.period}" for group in salary.groups)
+            sentences.append(f"Comparable advertised base pay was available for {periods}.")
+        elif not (skills or patterns):
+            sentences.append("The available posting text yielded no verified skills, hiring patterns or comparable pay.")
+    return " ".join(sentences)
+
+
 def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
     def source(evidence: JobEvidence) -> str:
         job = jobs[evidence.job_id]
@@ -325,27 +437,72 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
             title = f"[{title}](<{href}>)"
         return f"- {title}\n\n" + "\n".join(f"  > {_markdown_text(line)}" for line in evidence.quote.splitlines())
 
-    sections = ["# Talent Market Brief", _markdown_text(brief.brief)]
+    sections = ["# Talent Market Brief", "## Summary", _markdown_text(brief.brief), "## Insights"]
     for heading, findings in (("Skills", brief.skills), ("Hiring patterns", brief.hiring_patterns)):
-        sections.append(f"## {heading}")
+        sections.append(f"### {heading}")
         if not findings:
             sections.append("Insufficient posting evidence.")
         for finding in findings:
+            support = f"Supported by {_postings(len(finding.evidence))}."
+            if finding.confidence:
+                support += f" Confidence: {finding.confidence}."
             sections.extend((
-                f"### {_markdown_text(finding.label)}",
-                f"Supported by {len(finding.evidence)} distinct postings.",
+                f"#### {_markdown_text(finding.label)}",
+                support,
                 *(source(evidence) for evidence in finding.evidence),
             ))
-    sections.append("## Advertised pay")
+    sections.append("### Advertised pay")
     if not brief.salary.groups:
         sections.append("Insufficient comparable pay evidence.")
     for group in brief.salary.groups:
-        sections.append(
-            f"{group.currency} {group.minimum:,} to {group.maximum:,} per {group.period} "
-            f"across {group.posting_count} postings."
-        )
+        support = f"{_pay_band(group)} across {_postings(group.posting_count)}."
+        if group.confidence:
+            support += f" Confidence: {group.confidence}."
+        sections.append(support)
         sections.extend(source(evidence) for evidence in group.evidence)
-    sections.extend(("## Hiring difficulty", brief.hiring_difficulty.message))
+    if recommendations := brief.recommendations:
+        sections.extend(("## Recommendations", "### Job title"))
+        if not recommendations.titles:
+            sections.append("Insufficient posting evidence for a title.")
+        elif len(recommendations.titles) > 1:
+            sections.append("These advertised titles tied for the most occurrences in the sample.")
+        for title in recommendations.titles:
+            sections.append(f"**{_markdown_text(title.label)}** appeared in {_postings(len(title.evidence))}.")
+            sections.extend(source(evidence) for evidence in title.evidence)
+        sections.append("### Pay band")
+        if not recommendations.pay_bands:
+            sections.append("Insufficient comparable advertised pay for a reference band.")
+        else:
+            sections.extend(f"- {_pay_band(group)} across {_postings(group.posting_count)}." for group in recommendations.pay_bands)
+        sections.append("### Top skills")
+        if not recommendations.top_skills:
+            sections.append("Insufficient verified skill mentions.")
+        sections.extend(
+            f"- {_markdown_text(skill.label)} appeared in {_postings(len(skill.evidence))}."
+            for skill in recommendations.top_skills
+        )
+    if demand := brief.observed_demand:
+        count = demand.employer_count
+        employers = f"{count} identifiable {'employer' if count == 1 else 'employers'}"
+        sections.extend(("## Observed demand", f"{_postings(demand.posting_count)} and {employers} in the retrieved sample."))
+    if outlook := brief.hiring_outlook:
+        sections.extend(("## Hiring outlook", f"**{outlook.label}**. {_markdown_text(outlook.reason)}"))
+    else:
+        sections.extend(("## Hiring difficulty", _markdown_text(brief.hiring_difficulty.message)))
+    if notes := brief.run_notes:
+        sections.extend((
+            "## Run notes",
+            f"Analysed {_postings(notes.posting_count)} for **{_markdown_text(notes.keywords)}** "
+            f"in {_markdown_text(', '.join(notes.markets))}.",
+            "### Clarifications",
+        ))
+        if not notes.clarifications:
+            sections.append("No clarifications were needed.")
+        for item in notes.clarifications:
+            sections.extend(f"- {_markdown_text(question)}" for question in item.questions)
+            sections.append(f"**Answer**\n\n{_markdown_text(item.answer)}")
+        sections.append("### Assumptions and scope")
+        sections.extend(f"- {_markdown_text(assumption)}" for assumption in notes.assumptions)
     if brief.broader_keywords:
         sections.extend(("## Suggested broader search", _markdown_text(brief.broader_keywords)))
     return "\n\n".join(sections) + "\n"
@@ -379,27 +536,24 @@ async def analyse_postings(
     suggestion = extractions[0].broader_keywords if len(extractions) == 1 else None
     if suggestion and " ".join(suggestion.casefold().split()) == " ".join(context["keywords"].casefold().split()):
         suggestion = None
-    observations = []
-    if skills:
-        count = len(skills[0].evidence)
-        observations.append(f"{skills[0].label} was the most cited skill ({count} {'posting' if count == 1 else 'postings'})")
-    if patterns:
-        count = len(patterns[0].evidence)
-        observations.append(f"{patterns[0].label} was the most cited hiring pattern ({count} {'posting' if count == 1 else 'postings'})")
-    sample = len(jobs)
-    summary = (
-        f"The search retrieved {sample} distinct {'posting' if sample == 1 else 'postings'} in {', '.join(context['markets'])}. "
-        + ("Within the available posting text, " + " and ".join(observations) + "."
-           if observations else "The available posting text did not substantiate a skill or hiring pattern.")
-        + " The findings describe the retrieved sample."
+    notes = _run_notes(state)
+    role = state.get("request", {}).get("role") or notes.keywords
+    employer_names = _employer_names(jobs.values())
+    outlook = HiringOutlook(
+        label="Insufficient evidence",
+        reason="A hiring outlook needs comparable evidence on candidate availability, time to fill or market competition.",
     )
     brief = AnalysisBrief(
-        postingCount=sample,
-        brief=summary,
+        postingCount=notes.posting_count,
+        brief=_summary(role, notes, skills, patterns, salary),
         skills=skills,
         hiringPatterns=patterns,
         salary=salary,
-        hiringDifficulty=HiringDifficulty(message="Insufficient evidence. Job postings do not show candidate supply or time to fill."),
+        recommendations=_recommendations(jobs, skills, salary),
+        runNotes=notes,
+        observedDemand=ObservedDemand(postingCount=notes.posting_count, employerCount=len(employer_names)),
+        hiringOutlook=outlook,
+        hiringDifficulty=HiringDifficulty(message=f"{outlook.label}. {outlook.reason}"),
         broaderKeywords=suggestion,
         markdown="",
     )
