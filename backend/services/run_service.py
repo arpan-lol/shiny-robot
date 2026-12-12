@@ -247,14 +247,16 @@ class RunService:
             except psycopg.Error:
                 logger.error("Could not persist failure for run %s", run_id)
         finally:
-            self._tasks.pop(run_id, None)
+            async with self._changed:
+                self._tasks.pop(run_id, None)
+                self._changed.notify_all()
 
     async def events(self, run_id: UUID, last_id: int) -> AsyncIterator[StoredEvent]:
         while True:
             async with self._changed:
                 batch = await asyncio.to_thread(self.store.after, run_id, last_id)
                 if not batch:
-                    if (await self.get(run_id))["status"] in TERMINAL:
+                    if run_id not in self._tasks and (await self.get(run_id))["status"] in TERMINAL:
                         return
                     await self._changed.wait()
                     continue

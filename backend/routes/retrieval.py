@@ -105,6 +105,7 @@ async def run_events(
     async with aclosing(runs.events(run_id, max(last_event_id, after))) as source:
         async for event in source:
             yield ServerSentEvent(id=str(event.id), event=event.event, data=event.payload)
+    yield ServerSentEvent(event="stream_end", data={})
 
 
 @router.post("/stream", response_class=EventSourceResponse)
