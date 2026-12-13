@@ -31,6 +31,7 @@ from backend.services.trace_service import trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
     ClarificationRecord,
+    ConsultantBrief,
     EmployerDemand,
     EvidenceConfidence,
     Finding,
@@ -54,6 +55,10 @@ from backend.types.retrieval import (
 
 class AnalysisError(Exception):
     """An analysis failure with a message safe to display."""
+
+
+def _clean_outlook_reason(reason: str) -> str:
+    return re.sub(r"(?i)\bthis assessment is limited to the retrieved sample[.!]?", "", reason).strip()
 
 
 MAX_OUTLOOK_RETRIES = 2
@@ -342,9 +347,9 @@ def _verified_outlook(args: OutlookArguments | None, jobs: dict[str, dict]) -> H
             evidence.setdefault(citation.job_id, citation)
     if args.label != "Insufficient evidence" and not evidence:
         return None
-    reason = args.reason.strip()
-    if args.label != "Insufficient evidence":
-        reason = f"{reason} This assessment is limited to the retrieved sample."
+    reason = _clean_outlook_reason(args.reason)
+    if not reason:
+        return None
     return HiringOutlook(label=args.label, reason=reason, evidence=list(evidence.values()))
 
 
@@ -523,13 +528,23 @@ async def _extract_available(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
     on_skills: Callable[[list[Finding]], None] | None = None,
 ) -> list[Extraction]:
+    completed_skills: list[Finding] = []
+
+    def collect_skills(findings: list[Finding]) -> None:
+        completed_skills.extend(findings)
+        if on_skills is not None:
+            on_skills(findings)
+
     try:
-        return await _extract(model, jobs, context, partial_description=partial_description, on_skills=on_skills)
+        return await _extract(
+            model, jobs, context, partial_description=partial_description,
+            on_skills=collect_skills if on_skills is not None else None,
+        )
     except AnalysisError as error:
         failed = [job["id"] for job in jobs]
         await trace_event("analysis.incomplete", {"postingIds": failed, "error": error})
         return [Extraction(
-            skills=[], hiring_patterns=[], pay=[], batch_has_postings=False,
+            skills=completed_skills, hiring_patterns=[], pay=[], batch_has_postings=False,
             failed_posting_ids=failed, search_keywords=context["keywords"],
         )]
 
@@ -710,6 +725,105 @@ def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: 
     return " ".join(sentences)
 
 
+def _consultant_brief(brief: AnalysisBrief, role: str, notes: RunNotes | None) -> ConsultantBrief:
+    title = display_role(role) or "the requested role"
+    markets = ", ".join(country_name(market) for market in notes.markets) if notes else ""
+    market_read = [f"We reviewed {_postings(brief.posting_count)} for {title}" + (f" in {markets}." if markets else ".")]
+    if demand := brief.observed_demand:
+        if demand.employer_count:
+            market_read.append(f"The ads name {demand.employer_count} distinct employers.")
+        if leaders := demand.top_employers:
+            largest = leaders[0].posting_count
+            if largest > 1:
+                lead_names = [employer.name for employer in leaders if employer.posting_count == largest]
+                each = " each" if len(lead_names) > 1 else ""
+                market_read.append(f"{', '.join(lead_names)} led with {largest} ads{each}.")
+            elif demand.employer_count > 1:
+                market_read.append("The ads are spread across employers, with one posting per named employer.")
+        if demand.earliest_posted_at and demand.latest_posted_at:
+            market_read.append(
+                f"The dated ads run from {demand.earliest_posted_at} to {demand.latest_posted_at}."
+                if demand.earliest_posted_at != demand.latest_posted_at
+                else f"The dated ads are from {demand.latest_posted_at}."
+            )
+        if demand.unknown_date_count:
+            market_read.append(f"{_postings(demand.unknown_date_count).capitalize()} did not show a date.")
+
+    role_positioning = [f"Use {title} as the working ad title."]
+    if brief.recommendations and len(brief.recommendations.titles) == 1:
+        observed_title = brief.recommendations.titles[0]
+        if len(observed_title.evidence) > 1 and observed_title.label.casefold() != title.casefold():
+            role_positioning.append(
+                f"{observed_title.label} appeared in {_postings(len(observed_title.evidence))}. "
+                "Consider it if it describes the responsibilities and seniority more precisely."
+            )
+    skills = _leading_findings(brief.skills)
+    if skills:
+        skill_names = ", ".join(skill.label for skill in skills)
+        mentions = _postings(len(skills[0].evidence))
+        requirements = (
+            f"Lead with {skill_names}. "
+            + (f"Each appeared in {mentions}. " if len(skills) > 1 else f"It appeared in {mentions}. ")
+            + "Put a skill under required qualifications when the hire needs it on day one. "
+            "Use preferred qualifications for skills the team can teach after hiring."
+        )
+        role_positioning.append(
+            f"Suggested opening: “We’re hiring for a {title} role. Tell us how you’ve applied skills such as "
+            f"{skill_names} to work you can walk us through.”"
+        )
+    else:
+        requirements = "Confirm the skills this hire will use on day one before writing the qualifications."
+
+    compensation = []
+    if disclosure := brief.salary.disclosure:
+        if disclosure.rate is not None:
+            compensation.append(
+                f"{disclosure.disclosed_posting_count} of {disclosure.reviewed_posting_count} readable ads "
+                f"disclosed base pay ({disclosure.rate:.0%}). "
+                f"{_postings(disclosure.comparable_posting_count).capitalize()} contributed to comparable pay groups."
+            )
+    for group in brief.salary.groups:
+        compensation.append(f"{_postings(group.posting_count).capitalize()} advertised {_pay_band(group)}.")
+        if group.lower_bound_distribution and group.upper_bound_distribution:
+            compensation.append(_distribution_text("Advertised lower bound", group.lower_bound_distribution))
+            compensation.append(_distribution_text("Advertised upper bound", group.upper_bound_distribution))
+    if brief.salary.groups:
+        compensation.append("Use same-currency, same-period figures as a reference when checking the approved band.")
+    else:
+        compensation.append("There is no comparable advertised pay band. Confirm the approved range, currency and pay period before publishing.")
+
+    publication_plan = []
+    for finding in _leading_findings(brief.hiring_patterns):
+        publication_plan.append(f"{finding.label} appeared in {_postings(len(finding.evidence))}.")
+    publication_plan.append(
+        "Put the work arrangement and eligible locations in the ad. State any office attendance or travel "
+        "requirements up front so applicants can decide whether the role works for them."
+    )
+    return ConsultantBrief(
+        marketRead=" ".join(market_read),
+        rolePositioning=" ".join(role_positioning),
+        requirements=requirements,
+        compensation=" ".join(compensation),
+        publicationPlan=" ".join(publication_plan),
+        clientDecisions="Approve the title and the first responsibilities the ad should lead with. "
+        "Agree which skills are required, where the hire can work and which pay band can be published.",
+    )
+
+
+def _consultant_markdown(report: ConsultantBrief) -> list[str]:
+    sections = []
+    for title, content in (
+        ("Market activity", report.market_read),
+        ("How to position the role", report.role_positioning),
+        ("Qualifications", report.requirements),
+        ("Compensation", report.compensation),
+        ("Publication plan", report.publication_plan),
+        ("Decisions before posting", report.client_decisions),
+    ):
+        sections.extend((f"## {title}", _markdown_text(content)))
+    return sections
+
+
 def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
     def source(evidence: JobEvidence) -> str:
         job = jobs[evidence.job_id]
@@ -724,7 +838,10 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
             return f"- {title} (posting linked by the model)"
         return f"- {title}\n\n" + "\n".join(f"  > {_markdown_text(line)}" for line in evidence.quote.splitlines())
 
-    sections = ["# Talent Market Brief", "## Summary", _markdown_text(brief.brief), "## Insights"]
+    sections = ["# Talent Market Brief", "## Summary", _markdown_text(brief.brief)]
+    if brief.consultant_brief:
+        sections.extend(_consultant_markdown(brief.consultant_brief))
+    sections.append("## Insights")
     for heading, findings in (("Skills", brief.skills), ("Hiring patterns", brief.hiring_patterns)):
         sections.append(f"### {heading}")
         if not findings:
@@ -821,6 +938,20 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
                 summary = _summary(role or report.run_notes.keywords, report.run_notes, report.skills,
                                    report.hiring_patterns, report.salary)
         public["brief"] = summary
+    outlook = public.get("hiringOutlook")
+    if outlook:
+        reason = _clean_outlook_reason(outlook["reason"]) or "A directional outlook could not be supported."
+        public["hiringOutlook"] = {**outlook, "reason": reason}
+    difficulty = public.get("hiringDifficulty")
+    if difficulty:
+        public["hiringDifficulty"] = {**difficulty, "message": _clean_outlook_reason(difficulty["message"])}
+    consultant = None
+    if not public.get("consultantBrief"):
+        with suppress(ValidationError):
+            report = AnalysisBrief.model_validate(payload)
+            title = role or (report.run_notes.keywords if report.run_notes else "")
+            consultant = _consultant_brief(report, title, report.run_notes)
+            public["consultantBrief"] = consultant.model_dump(mode="json")
     markdown = public.get("markdown")
     if markdown:
         intro, separator, rest = markdown.partition("## Summary\n\n")
@@ -829,6 +960,9 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
             markdown = intro + separator + _markdown_text(summary) + next_section + remaining
         markdown = re.sub(r"(?ms)^### Employers by posting count\n.*?(?=^#{2,3} |\Z)", "", markdown)
         markdown = re.sub(r"(?m)^## Run notes\n[\s\S]*\Z", "", markdown)
+        markdown = _clean_outlook_reason(markdown)
+        if consultant and "## Insights" in markdown:
+            markdown = markdown.replace("## Insights", "\n\n".join(_consultant_markdown(consultant)) + "\n\n## Insights", 1)
         public["markdown"] = markdown.rstrip() + "\n"
     return public
 
@@ -856,7 +990,7 @@ async def analyse_postings(
                 citations[evidence.job_id] = None
                 if on_skill_event is not None and not seed:
                     on_skill_event("skill", {
-                        "key": key, "label": label, "jobId": next(iter(citations)), "postingCount": len(citations),
+                        "key": key, "label": label, "jobId": evidence.job_id, "postingCount": len(citations),
                     })
 
     if on_skill_event is not None:
@@ -960,5 +1094,6 @@ async def analyse_postings(
         moreEvidenceReason=gap if context["more_pages_available"] else None,
         markdown="",
     )
+    brief.consultant_brief = _consultant_brief(brief, role, notes)
     brief.markdown = _markdown(brief, jobs)
     return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]

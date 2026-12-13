@@ -227,11 +227,23 @@ class RunNotes(BaseModel):
     assumptions: list[NonBlank]
 
 
+class ConsultantBrief(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    market_read: str = Field(alias="marketRead")
+    role_positioning: str = Field(alias="rolePositioning")
+    requirements: str
+    compensation: str
+    publication_plan: str = Field(alias="publicationPlan")
+    client_decisions: str = Field(alias="clientDecisions")
+
+
 class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
     brief: NonBlank
+    consultant_brief: ConsultantBrief | None = Field(default=None, alias="consultantBrief")
     skills: list[ReportFinding]
     hiring_patterns: list[ReportFinding] = Field(alias="hiringPatterns")
     salary: SalaryBrief
