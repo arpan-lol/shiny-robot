@@ -15,6 +15,7 @@ class SearchProvider:
     name: str
     source: JobSource
     request_budget: int | None = None
+    budget_group: str | None = None
 
 
 @dataclass
@@ -44,7 +45,7 @@ def eligible(provider: SearchProvider, cohorts: list[Cohort], progress: SourcePr
 async def fetch_provider(
     provider: SearchProvider,
     keywords: str,
-    cohorts: list[Cohort],
+    candidates: list[Cohort],
     progress: SourceProgress,
     *,
     broaden: bool = False,
@@ -56,7 +57,6 @@ async def fetch_provider(
     next_progress = {**progress, "areas": areas}
     jobs = []
     errors = []
-    candidates = eligible(provider, cohorts, progress, broaden=broaden)
     scheduled = []
     for cohort in candidates:
         area = areas.setdefault(cohort["label"], {"attempts": 0, "cursor": None, "has_more": True})
@@ -100,12 +100,50 @@ async def fetch_provider(
     return ProviderPass(jobs, next_progress, errors)
 
 
+def plan_requests(
+    providers: list[SearchProvider], cohorts: list[Cohort],
+    progress: dict[str, SourceProgress], *, broaden: bool = False,
+) -> dict[str, list[Cohort]]:
+    candidates = {
+        provider.name: eligible(provider, cohorts, progress.get(provider.name, {}), broaden=broaden)
+        for provider in providers
+    }
+    result = {}
+    groups: dict[str, list[SearchProvider]] = {}
+    for provider in providers:
+        if provider.budget_group:
+            groups.setdefault(provider.budget_group, []).append(provider)
+        else:
+            result[provider.name] = candidates[provider.name]
+    for group in groups.values():
+        attempts = {item.name: progress.get(item.name, {}).get("attempts", 0) for item in group}
+        market_attempts = {
+            area["label"]: sum(
+                progress.get(item.name, {}).get("areas", {}).get(area["label"], {}).get("attempts", 0)
+                for item in group
+            )
+            for area in cohorts
+        }
+        remaining = (group[0].request_budget or 0) - sum(attempts.values())
+        options = [(item.name, area) for item in group for area in candidates[item.name]]
+        while options and remaining > 0:
+            choice = min(options, key=lambda item: (market_attempts[item[1]["label"]], attempts[item[0]]))
+            name, area = choice
+            result.setdefault(name, []).append(area)
+            market_attempts[area["label"]] += 1
+            attempts[name] += 1
+            remaining -= 1
+            options.remove(choice)
+    return result
+
+
 async def fetch_parallel(
     providers: list[SearchProvider], keywords: str, cohorts: list[Cohort],
     progress: dict[str, SourceProgress], *, broaden: bool = False,
 ) -> list[ProviderPass]:
+    plan = plan_requests(providers, cohorts, progress, broaden=broaden)
     return await asyncio.gather(*(
-        fetch_provider(provider, keywords, cohorts, progress.get(provider.name, {}), broaden=broaden)
+        fetch_provider(provider, keywords, plan.get(provider.name, []), progress.get(provider.name, {}), broaden=broaden)
         for provider in providers
     ))
 
@@ -137,6 +175,4 @@ def has_search_capacity(
     providers: list[SearchProvider], cohorts: list[Cohort], progress: dict[str, SourceProgress],
     posting_count: int, *, broaden: bool = False,
 ) -> bool:
-    return posting_count < POSTING_TARGET and any(
-        eligible(provider, cohorts, progress.get(provider.name, {}), broaden=broaden) for provider in providers
-    )
+    return posting_count < POSTING_TARGET and any(plan_requests(providers, cohorts, progress, broaden=broaden).values())

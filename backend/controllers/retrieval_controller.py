@@ -35,11 +35,13 @@ def _configured_retrieval() -> RetrievalService:
         providers.append(SearchProvider("Jooble", client, JOOBLE_CALL_BUDGET))
 
     apify_token = os.getenv("APIFY_API_TOKEN", "").strip()
-    actor = os.getenv("APIFY_ACTOR_ID", "").strip()
+    actors = os.getenv("APIFY_ACTOR_IDS", "") or os.getenv("APIFY_ACTOR_ID", "")
     charge = os.getenv("APIFY_MAX_TOTAL_CHARGE_USD", "").strip()
-    if apify_token and actor and charge:
-        client = ApifyClient(api_token=apify_token, actor_id=actor, max_total_charge_usd=float(charge), page_size=SOURCE_PAGE_SIZE)
-        providers.append(SearchProvider("Apify", client, APIFY_CALL_BUDGET))
+    if apify_token and actors and charge:
+        actor_ids = dict.fromkeys(actor.strip().replace("~", "/") for actor in actors.split(",") if actor.strip())
+        for actor_id in actor_ids:
+            client = ApifyClient(api_token=apify_token, actor_id=actor_id, max_total_charge_usd=float(charge), page_size=SOURCE_PAGE_SIZE)
+            providers.append(SearchProvider(f"Apify · {actor_id}", client, APIFY_CALL_BUDGET, budget_group="Apify"))
     database_url = os.getenv("DATABASE_URL", "").strip()
     trace_store = TraceStore(database_url) if database_url else None
     model = configured_search_model(trace_enabled=trace_store is not None)
