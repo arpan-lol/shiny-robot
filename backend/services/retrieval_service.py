@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from backend import public_errors
 from backend.config import (
@@ -21,6 +21,7 @@ from backend.config import (
     POSTING_TARGET, SERPAPI_CALL_BUDGET,
 )
 from backend.services.analysis_service import AnalysisError, analyse_postings
+from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobSource
 from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity, round_robin_rows
 from backend.services.posting_merge import PostingMerge
@@ -71,7 +72,7 @@ class SearchToolKeywords(BaseModel):
 
 
 class SearchToolTerms(SearchToolKeywords):
-    country: str
+    country: str = Field(description="Two-letter lowercase country code. For India use in, for United States use us.")
     location: str | None
 
 
@@ -239,7 +240,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             if request.places:
                 validated = SearchKeywords(keywords=keywords)
                 return await fetch_pages(state, validated.keywords, _selected_cohorts(request.places))
-            terms = SearchTerms(keywords=keywords, country=country, location=location)
+            terms = SearchTerms(keywords=keywords, country=country_code(country), location=location)
             if request.country is not None and terms.country != request.country:
                 raise ValueError("Search country must match the selected country.")
             if not any(provider.source.supports_country(terms.country) for provider in providers):

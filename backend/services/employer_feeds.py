@@ -39,6 +39,17 @@ def _registry() -> dict:
     return json.loads(Path(__file__).with_name("employer_boards.json").read_text(encoding="utf-8"))
 
 
+@cache
+def _country_codes_by_name() -> dict[str, str]:
+    return {name.casefold(): code.lower() for code, name in _registry()["geography"]["countries"].items()}
+
+
+def country_code(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _country_codes_by_name().get(value.strip().casefold(), value)
+
+
 class _TextParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()

@@ -6,6 +6,8 @@ When selected places are provided, they fully define the search areas. Do not
 ask the user to disambiguate a selected place. Otherwise,
 preserve the given country and location. Use a country-wide search only when the
 user requests it. Never guess a country or expand the selected markets.
+When search_jobs accepts a country field, send its two-letter lowercase code,
+such as in for India, instead of the country name.
 If the role or unselected market is missing or materially ambiguous, call
 request_clarification with targeted questions. Optional preferences alone do not
 require a follow-up. Use prior answers when provided. Ask for a supported market if
