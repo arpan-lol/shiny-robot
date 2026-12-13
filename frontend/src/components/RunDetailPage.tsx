@@ -21,7 +21,7 @@ function toPosting(job: RunStreamEvent & { type: 'job' }): RunPosting {
   return {
     id: job.data.id,
     title: job.data.title,
-    employer: job.data.company || job.data.source || 'Employer',
+    employer: job.data.company || 'Employer not listed',
     location: job.data.location,
     description: job.data.description || undefined,
     url: job.data.url,

@@ -59,10 +59,8 @@ function EmployerMark({ posting }: { posting: RunPosting }) {
   </span>;
 }
 
-function SkillBadge({ skill, logoUrl }: { skill: RunSkill; logoUrl?: string | null }) {
-  const [failed, setFailed] = useState(false);
+function SkillBadge({ skill }: { skill: RunSkill }) {
   return <li className="skill-badge" key={skill.key}>
-    {logoUrl && !failed ? <img src={logoUrl} alt="" aria-hidden="true" onError={() => setFailed(true)} /> : <span className="skill-badge-fallback" aria-hidden="true">{initials(skill.label)}</span>}
     {skill.postingCount > 1 && <strong>{skill.postingCount}</strong>}
     <span>{skill.label}</span>
   </li>;
@@ -71,17 +69,14 @@ function SkillBadge({ skill, logoUrl }: { skill: RunSkill; logoUrl?: string | nu
 type PostingHighlights = { quotes: Map<string, Set<string>>; skills: RegExp | null };
 type HighlightRange = { start: number; end: number };
 
-function PostingDialog({ postings, selectedId, grid, highlights, onReadMore, onClose }: { postings: RunPosting[]; selectedId: string | null; grid: boolean; highlights: PostingHighlights; onReadMore: (id: string) => void; onClose: () => void }) {
+function PostingDialog({ postings, selectedId, grid, highlights, onClose }: { postings: RunPosting[]; selectedId: string | null; grid: boolean; highlights: PostingHighlights; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   useLayoutEffect(() => {
     if ((selectedId || grid) && dialog.current) {
       const wasClosed = !dialog.current.open;
       if (wasClosed) dialog.current.showModal();
-      const selected = selectedId ? dialog.current.querySelector<HTMLElement>(`#source-${CSS.escape(selectedId)}`) : null;
-      selected?.scrollIntoView({ block: 'nearest' });
-      selected?.focus({ preventScroll: true });
+      dialog.current.querySelector('.posting-dialog-body')?.scrollTo(0, 0);
       if (wasClosed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const duration = Number.parseFloat(getComputedStyle(dialog.current).getPropertyValue('--queue-motion-ms'));
         dialog.current.animate([{ opacity: 0, scale: '.985' }, { opacity: 1, scale: '1' }], { duration, easing: 'ease-out' });
@@ -92,13 +87,11 @@ function PostingDialog({ postings, selectedId, grid, highlights, onReadMore, onC
 
   useEffect(() => () => { if (dialog.current?.open) dialog.current.close(); }, []);
 
-  useEffect(() => setExpandedIds(new Set()), [selectedId]);
-
-  return <dialog ref={dialog} className={`posting-dialog${grid ? ' is-grid' : ' is-single'}`} aria-labelledby="posting-dialog-title" onClose={onClose} onClick={(event) => {
+  return <dialog ref={dialog} className={`posting-dialog${grid ? ' is-grid' : ' is-single'}`} aria-labelledby={grid ? 'posting-dialog-title' : undefined} aria-label={grid ? undefined : 'Job posting'} onClose={onClose} onClick={(event) => {
     if (event.target === dialog.current) dialog.current?.close();
   }}>
     <header className="posting-dialog-header">
-      <h2 id="posting-dialog-title">{grid ? 'Matching roles' : postings.find((posting) => posting.id === selectedId)?.title ?? 'Job posting'}</h2>
+      {grid && <h2 id="posting-dialog-title">Matching roles</h2>}
       <button className="icon-button" type="button" aria-label="Close posting" onClick={() => dialog.current?.close()}>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
       </button>
@@ -106,13 +99,12 @@ function PostingDialog({ postings, selectedId, grid, highlights, onReadMore, onC
     <div className="posting-dialog-body">
       <div className="posting-dialog-grid">{postings.filter((posting) => grid || posting.id === selectedId).map((posting) => {
         const href = safeHref(posting.url);
-        const expanded = expandedIds.has(posting.id);
         return <article className="posting-dialog-card" key={posting.id} id={`source-${posting.id}`} tabIndex={-1}>
           <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
-          {posting.description && <div className="posting-dialog-card-copy"><p className={expanded ? '' : 'is-clamped'}>{renderHighlights(posting.description, highlightRanges(posting.description, posting.id, highlights))}</p>
-            <button type="button" className="text-action" aria-expanded={grid ? undefined : expanded} onClick={() => grid ? onReadMore(posting.id) : setExpandedIds((ids) => { const next = new Set(ids); if (next.has(posting.id)) next.delete(posting.id); else next.add(posting.id); return next; })}>{grid ? 'Read more' : expanded ? 'Read less' : 'Read more'}</button>
-          </div>}
-          <footer className="posting-dialog-card-foot"><span>{posting.source ?? posting.employer}{posting.publishedAt ? ` · ${new Date(posting.publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : ''}</span>{href && <a className="view-posting" href={href} target="_blank" rel="noreferrer">View <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4 8 12M14 11v5H4V6h5" /></svg></a>}</footer>
+          <div className="posting-dialog-card-copy">{posting.description
+            ? <p>{renderHighlights(posting.description, highlightRanges(posting.description, posting.id, highlights))}</p>
+            : <p className="posting-content-missing">Posting text is unavailable.{href && ' The original posting may have more details.'}</p>}</div>
+          <footer className="posting-dialog-card-foot"><span>{posting.source ?? posting.employer}{posting.publishedAt ? ` · ${new Date(posting.publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : ''}</span>{href && <a className="scout-secondary view-posting" href={href} target="_blank" rel="noreferrer">View <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4 8 12M14 11v5H4V6h5" /></svg></a>}</footer>
         </article>;
       })}</div>
     </div>
@@ -192,9 +184,9 @@ function PostingPreview({ posting, highlights }: { posting: RunPosting; highligh
 
 function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () => void }) {
   const [failed, setFailed] = useState(false);
-  return <button className="source-citation" type="button" title={posting.source ?? posting.employer} onClick={onOpen} aria-haspopup="dialog" aria-label={`Open source posting: ${posting.title} at ${posting.employer}`}>
-    {posting.logoUrl && !failed ? <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} /> : <span className="source-citation-fallback" aria-hidden="true">{initials(posting.source ?? posting.employer)}</span>}
-    <span>{posting.source ?? posting.employer}</span>
+  return <button className="source-citation" type="button" title={posting.employer} onClick={onOpen} aria-haspopup="dialog" aria-label={`Open source posting: ${posting.title} at ${posting.employer}`}>
+    {posting.logoUrl && !failed && <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} />}
+    <span>{posting.employer}</span>
   </button>;
 }
 
@@ -222,9 +214,12 @@ function PayDistribution({ group, postings, openPosting }: { group: MarketAnalys
 
 function AnalysisReport({ analysis, postings, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting: (id: string) => void }) {
   const [copyMessage, setCopyMessage] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(analysis.markdown ?? '');
+  useEffect(() => { setDraft(analysis.markdown ?? ''); setEditing(false); }, [analysis.markdown]);
   const copyMarkdown = async () => {
-    if (!analysis.markdown) return;
-    try { await navigator.clipboard.writeText(analysis.markdown); setCopyMessage('Copied Markdown'); }
+    if (!draft) return;
+    try { await navigator.clipboard.writeText(draft); setCopyMessage('Copied Markdown'); }
     catch { setCopyMessage('Could not copy Markdown'); }
   };
   const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" key={key}>
@@ -233,7 +228,8 @@ function AnalysisReport({ analysis, postings, openPosting }: { analysis: MarketA
     <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} />
   </article>;
   return <section className="run-report" aria-labelledby="run-report-title">
-    <div className="run-report-heading"><h2 id="run-report-title">Market brief</h2>{analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg></button>}</div>
+    <div className="run-report-heading"><h2 id="run-report-title">Market brief</h2>{analysis.markdown && <><button className="secondary-action" type="button" onClick={() => setEditing((value) => !value)}>{editing ? 'Done editing' : 'Edit brief'}</button><button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg></button></>}</div>
+    {editing && <label className="brief-editor-label">Brief Markdown<textarea className="brief-editor" value={draft} onChange={(event) => setDraft(event.target.value)} /></label>}
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
     <div className="run-outlook"><h3>Hiring outlook {analysis.hiringOutlook && <span className="report-tag">{analysis.hiringOutlook.label}</span>}</h3><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} />}</div>
@@ -262,11 +258,6 @@ function AnalysisReport({ analysis, postings, openPosting }: { analysis: MarketA
       {analysis.recommendations.titles.map((item, index) => renderFinding(item, `title-${index}-${item.label}`))}
       {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" key={`pay-band-${index}`}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} /><PayDistribution group={group} postings={postings} openPosting={openPosting} /></article>)}
       {analysis.recommendations.topSkills.map((item, index) => renderFinding(item, `top-skill-${index}-${item.label}`))}
-    </section>}
-    {analysis.runNotes && <section className="run-report-group"><h3>Run notes</h3><p className="report-count">{analysis.runNotes.postingCount} postings reviewed{analysis.runNotes.morePagesAvailable ? ' · more results available' : ''}</p>
-      {analysis.runNotes.keywords && <p>Search terms: {analysis.runNotes.keywords}</p>}{analysis.runNotes.markets.length > 0 && <p>Markets: {analysis.runNotes.markets.join(', ')}</p>}
-      {analysis.runNotes.clarifications.map((item, index) => <p key={`clarification-${index}`}>You clarified: {item.answer}</p>)}
-      {analysis.runNotes.assumptions.length > 0 && <ul>{analysis.runNotes.assumptions.map((item, index) => <li key={`assumption-${index}`}>{item}</li>)}</ul>}
     </section>}
   </section>;
 }
@@ -319,7 +310,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   useEffect(() => () => { if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current); }, []);
 
   const visiblePostings = run.postings.filter(({ id }) => visibleIds.has(id));
-  const cardWidth = 192;
+  const cardWidth = 384;
   const overflowWidth = 90;
   const fitCount = queueWidth ? Math.max(1, Math.floor((queueWidth + 12) / (cardWidth + 12))) : 1;
   const shownCount = visiblePostings.length > fitCount ? Math.max(1, Math.floor((queueWidth - overflowWidth) / (cardWidth + 12))) : visiblePostings.length;
@@ -378,10 +369,6 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
         {progressLabel && <p className="run-progress-status" role="status"><span className="analysis-loader" aria-hidden="true" />{progressLabel}</p>}
         {clarification && <button className="broaden-action" type="button" onClick={() => clarificationDialog.current?.showModal()}>Answer questions</button>}
         <p className="run-brief-summary">{run.description}</p>
-        {run.analysis?.observedDemand && <section className="demand-summary" aria-label="Observed job demand"><p className="demand-totals"><strong>{run.analysis.observedDemand.postingCount}</strong> postings <span>·</span> <strong>{run.analysis.observedDemand.employerCount}</strong> employers</p>
-          {(run.analysis.observedDemand.datedPostingCount !== undefined || run.analysis.observedDemand.unknownDateCount !== undefined) && <p className="demand-dates">{run.analysis.observedDemand.datedPostingCount ?? 0} postings with reported dates{run.analysis.observedDemand.unknownDateCount ? ` · ${run.analysis.observedDemand.unknownDateCount} without a date` : ''}{run.analysis.observedDemand.earliestPostedAt && run.analysis.observedDemand.latestPostedAt ? ` · ${new Date(`${run.analysis.observedDemand.earliestPostedAt}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC' })}–${new Date(`${run.analysis.observedDemand.latestPostedAt}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC' })}` : ''}</p>}
-          {!!run.analysis.observedDemand.topEmployers?.length && <ul className="demand-employers">{run.analysis.observedDemand.topEmployers.map((employer) => <li key={employer.name}><span>{employer.name}</span><span>{employer.postingCount}</span></li>)}</ul>}
-        </section>}
         {run.error && <p className="run-inline-message run-inline-error" role="alert">{run.error}</p>}
       </section>
     </div>
@@ -402,14 +389,14 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
           <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
           <span className="posting-card-title">{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</span>
           <PostingPreview posting={posting} highlights={highlights} />
-          <span className="posting-card-employer"><EmployerMark posting={posting} /><span>{posting.employer}<small>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
+          <span className="posting-card-employer"><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
         </button>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelectedId(null); setGridOpen(true); }} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
-      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} logoUrl={run.postings.find(({ id }) => id === skill.jobId)?.logoUrl} />)}</ul>}
+      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={setSelectedId} />}
-    <PostingDialog postings={visiblePostings} selectedId={selectedId} grid={gridOpen} highlights={highlights} onReadMore={(id) => { setGridOpen(false); setSelectedId(id); }} onClose={() => { setSelectedId(null); setGridOpen(false); }} />
+    <PostingDialog postings={gridOpen ? visiblePostings : run.postings} selectedId={selectedId} grid={gridOpen} highlights={highlights} onClose={() => { setSelectedId(null); setGridOpen(false); }} />
   </main>;
 }
