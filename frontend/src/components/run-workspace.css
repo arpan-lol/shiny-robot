@@ -152,31 +152,31 @@
 .copy-status { color: var(--run-muted); font-size: .78rem; }
 .run-report-brief { max-width: 82ch; margin-top: .65rem !important; color: #35425a; font-size: 1rem; line-height: 1.7; }
 .run-report-group { margin-top: 1.25rem; }
-.run-outlook { margin-top: 1rem; padding: .9rem 1rem; border: 1px solid #d9dfeb; border-left: 4px solid #9aa6ba; border-radius: .65rem; background: var(--run-paper); }
+.run-outlook { margin-top: 1.5rem; }
 .outlook-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-.outlook-heading h2 { font-size: 1rem; font-weight: 700; }
+.outlook-heading h2, .run-report-group > h2 { font-size: clamp(1.4rem, 2.5vw, 1.7rem); font-weight: 700; letter-spacing: -.03em; line-height: 1.15; text-wrap: balance; }
 .outlook-badge { display: inline-flex; align-items: center; min-height: 1.8rem; padding: .2rem .7rem; border: 1px solid currentColor; border-radius: 999px; font-size: .78rem; font-weight: 750; line-height: 1.2; }
-.outlook-favourable { border-left-color: #18815b; background: #f0faf5; }
 .outlook-favourable .outlook-badge { border-color: #9ad5b9; background: #dff4e9; color: #126641; }
-.outlook-competitive { border-left-color: #b27a0b; background: #fffbef; }
 .outlook-competitive .outlook-badge { border-color: #e9cb82; background: #fff1c8; color: #7e5200; }
-.outlook-hard-to-fill { border-left-color: #bd4e42; background: #fff5f3; }
 .outlook-hard-to-fill .outlook-badge { border-color: #e5aaa3; background: #ffe2de; color: #9e3027; }
 .outlook-insufficient .outlook-badge { border-color: #cbd3df; background: #eef1f5; color: #4c596d; }
-.run-outlook p { max-width: 82ch; margin-top: .45rem; color: #46536c; font-size: .9rem; }
+.run-outlook p { max-width: 82ch; margin-top: .5rem; color: #46536c; font-size: .9rem; line-height: 1.65; }
 .consultant-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; margin-top: 1rem; }
 .consultant-brief-section { padding: 1rem 1.1rem; border: 1px solid var(--run-line); border-radius: .7rem; background: var(--run-paper); }
 .consultant-brief-section h3 { margin-bottom: .35rem; font-size: .84rem; font-weight: 720; letter-spacing: .01em; }
 .consultant-brief-section p { color: #46536c; font-size: .88rem; line-height: 1.65; white-space: pre-line; }
-.skills-report > h2 { margin-bottom: .65rem; font-size: 1.2rem; font-weight: 710; letter-spacing: -.02em; }
-.skills-confidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .8rem; }
-.skills-confidence-group { min-width: 0; padding: .85rem 1rem; border: 1px solid var(--run-line); border-radius: .65rem; background: var(--run-paper); }
-.skills-confidence-group > h3 { margin-bottom: .45rem; color: #36445b; font-size: .76rem; font-weight: 720; text-transform: uppercase; letter-spacing: .06em; }
-.skills-confidence-group ul { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
-.skills-confidence-group .report-finding { margin: 0; padding-top: .4rem; border-top: 1px solid #edf0f5; }
-.skills-confidence-group .report-finding h4 { font-size: .9rem; font-weight: 620; }
-.skills-confidence-group .report-count { font-size: .74rem; }
-.skills-confidence-group .report-evidence { margin-block: .25rem; }
+.skills-report > h2, .hiring-patterns-report > h2, .pay-report > h2 { margin-bottom: .65rem; }
+.finding-rows { display: grid; gap: .2rem; }
+.report-finding.report-finding-row { margin: 0; padding-block: .55rem; border-bottom: 1px solid #e7ebf2; }
+.finding-row-content { position: relative; display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.finding-row-content > h3 { min-width: 0; flex: 0 1 auto; margin: 0; font-size: .96rem; font-weight: 620; line-height: 1.35; overflow-wrap: anywhere; }
+.finding-row-sources { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: nowrap; align-items: center; gap: .45rem; }
+.finding-row-sources .source-citation { flex: 0 1 auto; margin: 0; }
+.finding-sources-more { display: inline-flex; min-height: 1.7rem; flex: 0 0 auto; align-items: center; justify-content: center; padding: .15rem .55rem; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c; font: inherit; font-size: .73rem; font-weight: 650; cursor: pointer; }
+.finding-sources-more:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.finding-row-measure { position: absolute; inset: 0 auto auto 0; display: flex; width: max-content; height: 0; align-items: center; gap: .45rem; overflow: clip; contain: layout paint; clip-path: inset(0); visibility: hidden; pointer-events: none; }
+.finding-row-measure-chip { margin: 0; }
+.finding-row-measure-chip { flex: 0 0 auto; }
 .report-finding { margin-block: .9rem; }
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
@@ -191,6 +191,11 @@
 .source-citation > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-citation img { inline-size: 1rem; block-size: 1rem; object-fit: contain; }
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
+.pay-evidence-group, .pay-recommendations { margin-top: 1rem; }
+.pay-evidence-group > h3, .pay-recommendations > h3 { margin-bottom: .4rem; font-size: 1rem; font-weight: 680; }
+.recommended-pay { margin-block: .5rem; }
+.recommended-pay > h4 { font-size: 1.08rem; font-weight: 680; letter-spacing: -.015em; }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }
 .posting-evidence-link:is(:hover, :focus-visible) { z-index: 2; }

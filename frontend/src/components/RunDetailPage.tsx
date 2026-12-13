@@ -31,11 +31,20 @@ function toPosting(job: RunStreamEvent & { type: 'job' }): RunPosting {
   };
 }
 
+function skillIdentity(label: string) {
+  return label.trim().toLowerCase().split(/\s+/).join(' ');
+}
+
 function mergeSkills(existing: RunDetailData['skills'], incoming: RunDetailData['skills']) {
   const merged = new Map(existing.map((skill) => [skill.key, skill]));
   for (const skill of incoming) {
-    const previous = merged.get(skill.key);
-    merged.set(skill.key, previous ? { ...previous, ...skill, jobId: previous.jobId, postingCount: Math.max(previous.postingCount, skill.postingCount) } : skill);
+    // Persisted events redact fields called "key". The skill label is already canonicalized by the backend.
+    const key = skillIdentity(skill.label);
+    const previous = merged.get(key);
+    merged.set(key, previous ? {
+      ...previous,
+      postingCount: Math.max(previous.postingCount, skill.postingCount),
+    } : { ...skill, key });
   }
   return [...merged.values()];
 }
@@ -44,7 +53,7 @@ function analysisSkills(data: RunStreamEvent['data']): RunDetailData['skills'] {
   const analysis = data as NonNullable<RunDetailData['analysis']>;
   const findings = [...analysis.skills, ...(analysis.recommendations?.topSkills ?? [])];
   return findings.map((item) => ({
-    key: item.label.trim().toLocaleLowerCase().split(/\s+/).join(' '),
+    key: skillIdentity(item.label),
     label: item.label,
     postingCount: item.postingCount ?? new Set(item.evidence.map(({ jobId }) => jobId)).size,
     jobId: item.evidence[0]?.jobId ?? `analysis:${item.label}`,
