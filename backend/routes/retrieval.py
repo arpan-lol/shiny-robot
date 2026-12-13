@@ -86,15 +86,6 @@ async def get_more(run_id: UUID, runs: Runs):
     return {"id": run_id}
 
 
-@router.post("/{run_id}/broaden", status_code=202)
-async def broaden_run(run_id: UUID, runs: Runs):
-    await find_run(run_id, runs)
-    try:
-        return {"id": await runs.broaden(run_id)}
-    except RunConflict as error:
-        raise HTTPException(409, str(error)) from None
-
-
 @router.get("/{run_id}/events", response_class=EventSourceResponse)
 async def run_events(
     run_id: UUID, runs: Runs,

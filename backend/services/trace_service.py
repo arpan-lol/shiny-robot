@@ -87,7 +87,7 @@ class TraceStore:
             database_password = ""
         secrets = [database_url, database_password]
         secrets.extend(os.getenv(name, "").strip() for name in (
-            "AZURE_OPENAI_API_KEY", "OPENAI_API_KEY", "SERPAPI_API_KEY", "PGPASSWORD",
+            "AZURE_OPENAI_API_KEY", "OPENAI_API_KEY", "SERPAPI_API_KEY", "JOOBLE_API_KEY", "APIFY_API_TOKEN", "PGPASSWORD",
         ))
         literal_secrets = {
             variant for secret in secrets if secret

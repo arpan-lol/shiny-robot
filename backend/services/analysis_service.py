@@ -5,13 +5,21 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from html import escape
+from statistics import quantiles
 from urllib.parse import quote as url_quote
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, PositiveFloat, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
 
+from backend.config import (
+    ANALYSIS_BATCH_SIZE,
+    MIN_COMPARABLE_PAY_POSTINGS,
+    MIN_CORROBORATING_EMPLOYERS,
+    MIN_REPEATED_EVIDENCE_POSTINGS,
+)
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
+from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.trace_service import trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
@@ -20,42 +28,20 @@ from backend.types.retrieval import (
     Finding,
     HiringDifficulty,
     HiringOutlook,
+    HiringOutlookLabel,
     JobEvidence,
     NonBlank,
     ObservedDemand,
+    PayDisclosure,
     PayPeriod,
     Recommendations,
     ReportFinding,
     RetrievalState,
     RunNotes,
     SalaryBrief,
+    SalaryDistribution,
     SalaryGroup,
 )
-
-# The assignment requires batching above 200 distinct postings.
-ASSIGNMENT_BATCH_SIZE = 200
-
-_CURRENCY_MARKERS = {
-    "AUD": ("A$", "AU$"),
-    "CAD": ("C$", "CA$"),
-    "EUR": ("€",),
-    "GBP": ("£",),
-    "INR": ("₹",),
-    "NZD": ("NZ$",),
-    "USD": ("US$",),
-}
-_PREFIXED_CURRENCY_CODE = re.compile(r"\b([A-Z]{3})\s+(?=\d)")
-_PERIOD_MARKERS = {
-    "hour": r"(?:per\s+hour|/\s*(?:hour|hr|h)|hourly)",
-    "day": r"(?:per\s+day|/\s*day|daily)",
-    "week": r"(?:per\s+week|/\s*(?:week|wk)|weekly)",
-    "month": r"(?:per\s+month|/\s*(?:month|mo)|monthly)",
-    "year": r"(?:per\s+(?:year|annum)|/\s*(?:year|yr)|annual(?:ly)?|yearly)",
-}
-_AMOUNT = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.(\d+))?([kKmM])?(?!\w|[.,]\d)")
-_BASE_PAY = re.compile(r"\b(?:salary|salaries|pay|wages?|compensation|rate)\b", re.IGNORECASE)
-_NON_BASE_PAY = re.compile(r"\b(?:estimated|predicted|bonus|commission|ote|up to)\b", re.IGNORECASE)
-_OPEN_ENDED_PAY = re.compile(r"\b(?:at least|or more|minimum|maximum|starting at|from)\b|\d[kKmM]?\s*\+", re.IGNORECASE)
 
 
 class AnalysisError(Exception):
@@ -75,8 +61,12 @@ class Extraction(BaseModel):
     skills: list[Finding]
     hiring_patterns: list[Finding]
     pay: list[PayObservation]
+    pay_disclosures: list[JobEvidence] = Field(default_factory=list)
     broader_keywords: NonBlank | None = None
     more_evidence_reason: NonBlank | None = None
+    search_keywords: NonBlank | None = None
+    outlook: HiringOutlook | None = None
+    batch_has_postings: bool = True
 
 
 class EvidenceArguments(BaseModel):
@@ -96,10 +86,18 @@ class PayArguments(EvidenceArguments):
     maximum: float
 
 
+class OutlookArguments(BaseModel):
+    label: HiringOutlookLabel
+    reason: str
+    evidence: list[EvidenceArguments]
+
+
 class ExtractionArguments(BaseModel):
     skills: list[FindingArguments]
     hiring_patterns: list[FindingArguments]
     pay: list[PayArguments]
+    pay_disclosures: list[EvidenceArguments]
+    outlook: OutlookArguments | None
     broader_keywords: str | None
     more_evidence_reason: str | None
 
@@ -109,10 +107,17 @@ def record_evidence(
     skills: list[FindingArguments],
     hiring_patterns: list[FindingArguments],
     pay: list[PayArguments],
+    pay_disclosures: list[EvidenceArguments],
+    outlook: OutlookArguments | None,
     broader_keywords: str | None,
     more_evidence_reason: str | None,
 ) -> None:
     """Submit evidence extracted from the supplied postings."""
+
+
+@tool(args_schema=OutlookArguments)
+def record_hiring_outlook(label: HiringOutlookLabel, reason: str, evidence: list[EvidenceArguments]) -> None:
+    """Submit one hiring outlook supported by the retrieved sample."""
 
 
 def _matches_source(evidence: JobEvidence, jobs: dict[str, dict]) -> bool:
@@ -123,36 +128,11 @@ def _matches_source(evidence: JobEvidence, jobs: dict[str, dict]) -> bool:
 
 
 def _valid_pay(observation: PayObservation, jobs: dict[str, dict]) -> bool:
-    if not _matches_source(observation, jobs) or jobs[observation.job_id].get("salaryPredicted"):
-        return False
-    text = observation.quote
-    currency = observation.currency.upper()
-    if not re.fullmatch(r"[A-Z]{3}", currency) or not _BASE_PAY.search(text) or _NON_BASE_PAY.search(text):
-        return False
-    currencies = set(_PREFIXED_CURRENCY_CODE.findall(text))
-    if re.search(rf"\b{currency}\b", text):
-        currencies.add(currency)
-    currencies.update(
-        code for code, markers in _CURRENCY_MARKERS.items()
-        if any(re.search(rf"(?<![A-Za-z]){re.escape(marker)}", text) for marker in markers)
-    )
-    if currencies != {currency}:
-        return False
-    if not re.search(rf"(?<!\w){_PERIOD_MARKERS[observation.period]}\b", text, re.IGNORECASE):
-        return False
-    if any(re.search(rf"(?<!\w){pattern}\b", text, re.IGNORECASE)
-           for period, pattern in _PERIOD_MARKERS.items() if period != observation.period):
-        return False
-    amounts = set()
-    for integer, fraction, suffix in _AMOUNT.findall(text):
-        amount = float(f"{integer.replace(',', '')}.{fraction or '0'}")
-        multiplier = {"k": 1_000, "m": 1_000_000}.get(suffix.casefold(), 1)
-        amounts.add(amount * multiplier)
-    if len(amounts) == 1 and _OPEN_ENDED_PAY.search(text):
-        return False
     return (
-        observation.minimum <= observation.maximum
-        and amounts == {observation.minimum, observation.maximum}
+        _matches_source(observation, jobs)
+        and not jobs[observation.job_id].get("salaryPredicted")
+        and observation.minimum <= observation.maximum
+        and re.fullmatch(r"[A-Za-z]{3}", observation.currency) is not None
     )
 
 
@@ -166,9 +146,9 @@ def _employer_names(jobs: Iterable[dict]) -> set[str]:
 
 def _confidence(job_ids: Iterable[str], jobs: dict[str, dict]) -> EvidenceConfidence:
     distinct_ids = set(job_ids)
-    if len(distinct_ids) == 1:
+    if len(distinct_ids) < MIN_REPEATED_EVIDENCE_POSTINGS:
         return "Low"
-    if len(_employer_names(jobs[job_id] for job_id in distinct_ids)) > 1:
+    if len(_employer_names(jobs[job_id] for job_id in distinct_ids)) >= MIN_CORROBORATING_EMPLOYERS:
         return "High"
     return "Medium"
 
@@ -197,16 +177,21 @@ def _findings(
             label=labels[key],
             evidence=list(evidence.values()),
             postingCount=len(evidence),
-            confidence=_confidence(verified_ids, jobs) if verified_ids else None,
+            confidence=_confidence(verified_ids, jobs),
         ))
     return sorted(result, key=lambda finding: (-len(finding.evidence), finding.label.casefold()))
 
 
-def _salary(pay: list[PayObservation], jobs: dict[str, dict]) -> SalaryBrief:
+def _salary(pay: list[PayObservation], disclosures: list[JobEvidence], jobs: dict[str, dict]) -> SalaryBrief:
     observations: dict[tuple[str, PayPeriod], dict[str, list[PayObservation]]] = defaultdict(lambda: defaultdict(list))
+    disclosed = {
+        item.job_id: item for item in disclosures
+        if _matches_source(item, jobs) and not jobs[item.job_id].get("salaryPredicted")
+    }
     for observation in pay:
         if _valid_pay(observation, jobs):
             observations[(observation.currency.upper(), observation.period)][observation.job_id].append(observation)
+            disclosed[observation.job_id] = JobEvidence(jobId=observation.job_id, quote=observation.quote)
 
     groups = []
     for (currency, period), postings in sorted(observations.items()):
@@ -216,7 +201,7 @@ def _salary(pay: list[PayObservation], jobs: dict[str, dict]) -> SalaryBrief:
             if len({(value.minimum, value.maximum) for value in values}) == 1
         ]
         # A comparison requires distinct postings.
-        if len(comparable) < 2:
+        if len(comparable) < MIN_COMPARABLE_PAY_POSTINGS:
             continue
         groups.append(SalaryGroup(
             currency=currency,
@@ -226,8 +211,27 @@ def _salary(pay: list[PayObservation], jobs: dict[str, dict]) -> SalaryBrief:
             maximum=max(item.maximum for item in comparable),
             evidence=[JobEvidence(jobId=item.job_id, quote=item.quote) for item in comparable],
             confidence=_confidence((item.job_id for item in comparable), jobs),
+            lowerBoundDistribution=_distribution(item.minimum for item in comparable),
+            upperBoundDistribution=_distribution(item.maximum for item in comparable),
         ))
-    return SalaryBrief(status="comparable" if groups else "insufficient", groups=groups)
+    # Count ads with text the model could assess, including disclosures stated in a title.
+    reviewed = len(disclosed.keys() | {job_id for job_id, job in jobs.items() if job.get("description")})
+    return SalaryBrief(
+        status="comparable" if groups else "insufficient",
+        groups=groups,
+        disclosure=PayDisclosure(
+            reviewedPostingCount=reviewed,
+            disclosedPostingCount=len(disclosed),
+            comparablePostingCount=len({item.job_id for group in groups for item in group.evidence}),
+            rate=len(disclosed) / reviewed if reviewed else None,
+            evidence=list(disclosed.values()),
+        ),
+    )
+
+
+def _distribution(values: Iterable[float]) -> SalaryDistribution:
+    lower, median, upper = quantiles(values, method="inclusive")
+    return SalaryDistribution(median=median, q1=lower, q3=upper)
 
 
 def _context_limit(error: Exception) -> bool:
@@ -260,16 +264,43 @@ def _verify_findings(values: list[FindingArguments], batch: dict[str, dict]) -> 
     return findings
 
 
+def _verified_outlook(args: OutlookArguments | None, jobs: dict[str, dict]) -> HiringOutlook | None:
+    if args is None or not args.reason.strip():
+        return None
+    evidence = {}
+    for item in args.evidence:
+        try:
+            citation = JobEvidence.model_validate(item.model_dump())
+        except ValidationError:
+            continue
+        if _matches_source(citation, jobs) and _resolve_citation(citation, jobs):
+            evidence.setdefault(citation.job_id, citation)
+    if args.label != "Insufficient evidence" and not evidence:
+        return None
+    reason = args.reason.strip()
+    if args.label != "Insufficient evidence":
+        reason = f"{reason} This assessment is limited to the retrieved sample."
+    return HiringOutlook(label=args.label, reason=reason, evidence=list(evidence.values()))
+
+
 def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Extraction:
     skills = _verify_findings(args.skills, batch)
     patterns = _verify_findings(args.hiring_patterns, batch)
     pay = []
+    disclosures = []
+    for candidate in args.pay_disclosures:
+        try:
+            citation = JobEvidence.model_validate(candidate.model_dump())
+        except ValidationError:
+            continue
+        if _matches_source(citation, batch) and _resolve_citation(citation, batch):
+            disclosures.append(citation)
     for candidate in args.pay:
         try:
             observation = PayObservation.model_validate(candidate.model_dump())
         except ValidationError:
             continue
-        if _matches_source(observation, batch) and _resolve_citation(observation, batch):
+        if _valid_pay(observation, batch) and _resolve_citation(observation, batch):
             pay.append(observation)
 
     suggestion = args.broader_keywords
@@ -278,6 +309,9 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
         skills=skills,
         hiring_patterns=patterns,
         pay=pay,
+        pay_disclosures=disclosures,
+        outlook=_verified_outlook(args.outlook, batch),
+        batch_has_postings=bool(batch),
         broader_keywords=suggestion if isinstance(suggestion, str) and suggestion.strip() else None,
         more_evidence_reason=gap if gap and gap.strip() else None,
     )
@@ -312,12 +346,17 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
                     raise ValueError("Unexpected analysis tool")
                 await trace_event("tool.call", call)
                 result = _verify_extraction(ExtractionArguments.model_validate(call["args"]), batch)
+                result.search_keywords = context["keywords"]
+                if not payload["batch_covers_sample"]:
+                    result.outlook = None
             except (AttributeError, KeyError, ValidationError, ValueError) as error:
                 await trace_event("analysis.error", error)
                 raise AnalysisError("The model did not return usable posting evidence.") from error
             await trace_event("tool.result", result)
             return [result]
 
+    if not jobs:
+        raise AnalysisError("The configured model could not assess whether to broaden the empty search.")
     if len(jobs) == 1:
         raise AnalysisError("One posting exceeds the configured model's analysis capacity.")
     midpoint = len(jobs) // 2
@@ -325,6 +364,54 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
         *await _extract(model, jobs[:midpoint], context),
         *await _extract(model, jobs[midpoint:], context),
     ]
+
+
+async def _assess_outlook(
+    model: BaseChatModel, context: dict, skills: list[ReportFinding], patterns: list[ReportFinding],
+    salary: SalaryBrief, jobs: dict[str, dict],
+) -> HiringOutlook | None:
+    signals = []
+    supplied = set()
+    for group_name, findings in (("skills", skills), ("hiring patterns", patterns), ("advertised pay", salary.groups)):
+        for finding in findings:
+            exact = [item for item in finding.evidence if _matches_source(item, jobs)]
+            if not exact:
+                continue
+            example = exact[0]
+            label = _pay_band(finding) if isinstance(finding, SalaryGroup) else finding.label
+            signals.append({
+                "kind": group_name,
+                "finding": label,
+                "verifiedPostingCount": len(exact),
+                "example": example.model_dump(),
+            })
+            supplied.add((example.job_id, example.quote))
+    if not signals:
+        return None
+
+    payload = {
+        "keywords": context["tried_keywords"],
+        "markets": context["markets"],
+        "retrieved_posting_count": len(jobs),
+        "employer_count": len(_employer_names(jobs.values())),
+        "signals": signals,
+    }
+    await trace_event("outlook.input", payload)
+    try:
+        decision = await model.bind_tools(
+            [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
+        ).ainvoke([("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))])
+        (call,) = decision.tool_calls
+        if call["name"] != record_hiring_outlook.name:
+            raise ValueError("Unexpected hiring outlook tool")
+        args = OutlookArguments.model_validate(call["args"])
+        args.evidence = [item for item in args.evidence if (item.jobId, item.quote) in supplied]
+        outlook = _verified_outlook(args, jobs)
+        await trace_event("outlook.result", outlook)
+        return outlook
+    except Exception as error:
+        await trace_event("outlook.error", error)
+        return None
 
 
 def _markdown_text(value: str) -> str:
@@ -339,6 +426,13 @@ def _pay_band(group: SalaryGroup) -> str:
     minimum = int(group.minimum) if group.minimum.is_integer() else group.minimum
     maximum = int(group.maximum) if group.maximum.is_integer() else group.maximum
     return f"{group.currency} {minimum:,} to {maximum:,} per {group.period}"
+
+
+def _distribution_text(label: str, distribution: SalaryDistribution) -> str:
+    return (
+        f"{label} median {distribution.median:,.2f}. "
+        f"Middle 50% {distribution.q1:,.2f} to {distribution.q3:,.2f}."
+    )
 
 
 def _leading_findings(findings: list[ReportFinding]) -> list[ReportFinding]:
@@ -362,19 +456,27 @@ def _run_notes(state: RetrievalState) -> RunNotes:
     outcome = state.get("outcome", {})
     has_more = outcome.get("hasMore", False)
     assumptions = [
-        "Each provider posting ID is counted once, including when it appears in multiple searched areas.",
-        "The count covers the retrieved sample from the job source.",
+        "Duplicate source rows are merged before analysis. Each retained posting counts once.",
+        "The count covers the retrieved sample from the job sources.",
         "Employer counts use names as advertised, with differences in capitalisation and spacing combined.",
         "Finding confidence reflects citation support. High findings have verified citations from multiple named employers. "
-        "Medium findings recur across postings without multiple named employers. Low findings have a single supporting posting.",
+        "Medium findings recur across postings without multiple named employers. Low findings have at most one exact citation.",
         "A posting can appear in the search for a nearby area or a remote role. The searched areas describe the query scope.",
         "Skill and hiring-pattern counts include posting-linked observations. Only matched text contributes to finding confidence.",
         "Pay bands use comparable advertised base pay in the same currency and pay period.",
+        "Median and middle 50% use the postings' lower and upper pay bounds separately, with sample quartiles.",
     ]
     if stop := state.get("retrieval_stop"):
         assumptions.append(stop)
     else:
         assumptions.append("The provider may have further results outside this snapshot.")
+    if progress := state.get("provider_progress"):
+        attempts = [
+            f"{source}: {item.get('attempts', 0)} "
+            f"{'market/query passes' if source == 'Employer feeds' else 'request attempts'}"
+            for source, item in progress.items()
+        ]
+        assumptions.append("Source activity for this run: " + ", ".join(attempts) + ".")
     skipped = [cohort["label"] for cohort in state["cohorts"] if not cohort.get("searched", True)]
     if skipped:
         assumptions.append(f"No successful page was retrieved for {', '.join(skipped)}.")
@@ -444,6 +546,17 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
                 *(source(evidence) for evidence in finding.evidence),
             ))
     sections.append("### Advertised pay")
+    if disclosure := brief.salary.disclosure:
+        if disclosure.rate is None:
+            sections.append("The available posting text did not allow a pay disclosure rate to be measured.")
+        else:
+            sections.append(
+                f"Observed base pay disclosure: {disclosure.disclosed_posting_count} of "
+                f"{_postings(disclosure.reviewed_posting_count)} with available posting text "
+                f"({disclosure.rate:.0%}). {_postings(disclosure.comparable_posting_count)} "
+                "contributed to comparable pay groups."
+            )
+            sections.extend(source(evidence) for evidence in disclosure.evidence)
     if not brief.salary.groups:
         sections.append("Insufficient comparable pay evidence.")
     for group in brief.salary.groups:
@@ -451,6 +564,9 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         if group.confidence:
             support += f" Confidence: {group.confidence}."
         sections.append(support)
+        if group.lower_bound_distribution and group.upper_bound_distribution:
+            sections.append(_distribution_text("Lower bound", group.lower_bound_distribution))
+            sections.append(_distribution_text("Upper bound", group.upper_bound_distribution))
         sections.extend(source(evidence) for evidence in group.evidence)
     if recommendations := brief.recommendations:
         sections.extend(("## Recommendations", "### Job title"))
@@ -479,6 +595,7 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         sections.extend(("## Observed demand", f"{_postings(demand.posting_count)} and {employers} in the retrieved sample."))
     if outlook := brief.hiring_outlook:
         sections.extend(("## Hiring outlook", f"**{outlook.label}**. {_markdown_text(outlook.reason)}"))
+        sections.extend(source(evidence) for evidence in outlook.evidence)
     else:
         sections.extend(("## Hiring difficulty", _markdown_text(brief.hiring_difficulty.message)))
     if notes := brief.run_notes:
@@ -518,6 +635,8 @@ async def analyse_postings(
             "pay_observations": sum(len(item.pay) for item in previous),
         },
         "more_pages_available": state.get("outcome", {}).get("hasMore", False),
+        "can_broaden": state.get("can_broaden", False),
+        "tried_keywords": state.get("tried_keywords", [state["search_keywords"]]),
         "constraints": {
             key: state["request"][key]
             for key in ("seniority", "workArrangement")
@@ -525,26 +644,45 @@ async def analyse_postings(
         },
     }
     new_extractions = []
-    for offset in range(0, len(postings), ASSIGNMENT_BATCH_SIZE):
-        new_extractions.extend(await _extract(model, postings[offset:offset + ASSIGNMENT_BATCH_SIZE], context))
+    for offset in range(0, len(postings), ANALYSIS_BATCH_SIZE):
+        new_extractions.extend(await _extract(model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context))
+    last_assessed_keywords = previous[-1].search_keywords if previous else None
+    if not jobs and context["can_broaden"] and last_assessed_keywords != context["keywords"]:
+        new_extractions.extend(await _extract(model, [], context))
     extractions = [*previous, *new_extractions]
 
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, literal_label=True)
     patterns = _findings([finding for result in extractions for finding in result.hiring_patterns], jobs)
-    salary = _salary([item for result in extractions for item in result.pay], jobs)
-    suggestion = extractions[0].broader_keywords if len(extractions) == 1 else None
-    gap = next((item.more_evidence_reason for item in (new_extractions or previous) if item.more_evidence_reason), None)
-    if suggestion and " ".join(suggestion.casefold().split()) == " ".join(context["keywords"].casefold().split()):
+    salary = _salary(
+        [item for result in extractions for item in result.pay],
+        [item for result in extractions for item in result.pay_disclosures],
+        jobs,
+    )
+    latest = new_extractions or previous
+    tried = {" ".join(term.casefold().split()) for term in context["tried_keywords"]}
+    suggestion = next(
+        (item.broader_keywords for item in reversed(latest)
+         if item.broader_keywords and " ".join(item.broader_keywords.casefold().split()) not in tried),
+        None,
+    )
+    gap = next((item.more_evidence_reason for item in reversed(latest) if item.more_evidence_reason), None)
+    if not context["can_broaden"]:
         suggestion = None
     notes = _run_notes(state)
     role = state.get("request", {}).get("role") or notes.keywords
     employer_names = _employer_names(jobs.values())
-    outlook = HiringOutlook(
-        label="Insufficient evidence",
-        reason="A hiring outlook needs comparable evidence on candidate availability, time to fill or market competition.",
-    )
+    posting_batches = [item for item in extractions if item.batch_has_postings]
+    outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
+    needs_more_search = bool(suggestion or (gap and context["more_pages_available"]))
+    if len(posting_batches) > 1 and not needs_more_search:
+        outlook = await _assess_outlook(model, context, skills, patterns, salary, jobs)
+    if outlook is None:
+        outlook = HiringOutlook(
+            label="Insufficient evidence",
+            reason="The retrieved postings did not support a directional hiring outlook.",
+        )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
         brief=_summary(role, notes, skills, patterns, salary),
@@ -555,7 +693,10 @@ async def analyse_postings(
         runNotes=notes,
         observedDemand=ObservedDemand(postingCount=notes.posting_count, employerCount=len(employer_names)),
         hiringOutlook=outlook,
-        hiringDifficulty=HiringDifficulty(message=f"{outlook.label}. {outlook.reason}"),
+        hiringDifficulty=HiringDifficulty(
+            status="insufficient" if outlook.label == "Insufficient evidence" else "assessed",
+            message=f"{outlook.label}. {outlook.reason}",
+        ),
         broaderKeywords=suggestion,
         moreEvidenceReason=gap if context["more_pages_available"] else None,
         markdown="",

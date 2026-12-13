@@ -114,6 +114,14 @@ class ReportFinding(Finding):
 PayPeriod = Literal["hour", "day", "week", "month", "year"]
 
 
+class SalaryDistribution(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    median: PositiveFloat
+    q1: PositiveFloat
+    q3: PositiveFloat
+
+
 class SalaryGroup(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True, allow_inf_nan=False)
 
@@ -124,15 +132,28 @@ class SalaryGroup(BaseModel):
     maximum: PositiveFloat
     evidence: list[JobEvidence]
     confidence: EvidenceConfidence | None = None
+    lower_bound_distribution: SalaryDistribution | None = Field(default=None, alias="lowerBoundDistribution")
+    upper_bound_distribution: SalaryDistribution | None = Field(default=None, alias="upperBoundDistribution")
+
+
+class PayDisclosure(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    reviewed_posting_count: int = Field(alias="reviewedPostingCount")
+    disclosed_posting_count: int = Field(alias="disclosedPostingCount")
+    comparable_posting_count: int = Field(alias="comparablePostingCount")
+    rate: float | None
+    evidence: list[JobEvidence]
 
 
 class SalaryBrief(BaseModel):
     status: Literal["comparable", "insufficient"]
     groups: list[SalaryGroup]
+    disclosure: PayDisclosure | None = None
 
 
 class HiringDifficulty(BaseModel):
-    status: Literal["insufficient"] = "insufficient"
+    status: Literal["assessed", "insufficient"] = "insufficient"
     message: NonBlank
 
 
@@ -142,9 +163,13 @@ class ObservedDemand(BaseModel):
     employer_count: int = Field(alias="employerCount")
 
 
+HiringOutlookLabel = Literal["Favourable", "Competitive", "Hard to fill", "Insufficient evidence"]
+
+
 class HiringOutlook(BaseModel):
-    label: Literal["Favourable", "Competitive", "Hard to fill", "Insufficient evidence"]
+    label: HiringOutlookLabel
     reason: NonBlank
+    evidence: list[JobEvidence] = Field(default_factory=list)
 
 
 class Recommendations(BaseModel):
@@ -200,6 +225,7 @@ class Cohort(TypedDict):
 class Outcome(TypedDict):
     status: Status
     hasMore: bool
+    canBroaden: NotRequired[bool]
     message: NotRequired[str]
 
 
@@ -208,8 +234,24 @@ class Clarification(TypedDict):
     answer: str
 
 
+class SourceAreaProgress(TypedDict):
+    attempts: int
+    cursor: str | None
+    has_more: bool
+
+
+class SourceProgress(TypedDict, total=False):
+    attempts: int
+    unavailable: bool
+    areas: dict[str, SourceAreaProgress]
+
+
 class RetrievalState(TypedDict, total=False):
     provider_calls: int
+    provider_progress: dict[str, SourceProgress]
+    can_broaden: bool
+    tried_keywords: list[str]
+    requested_keywords: str | None
     analysed_job_ids: list[str]
     extracted_evidence: list[dict]
     retrieval_stop: str | None

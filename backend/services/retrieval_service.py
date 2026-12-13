@@ -15,8 +15,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ValidationError
 
+from backend.config import (
+    MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS,
+    POSTING_TARGET, SERPAPI_CALL_BUDGET,
+)
 from backend.services.analysis_service import AnalysisError, analyse_postings
-from backend.services.job_source import JobSource, JobSourceError, JobSourceUnavailable
+from backend.services.job_source import JobSource
+from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity, round_robin_rows
+from backend.services.posting_merge import PostingMerge
 from backend.services.prompts.search import SEARCH_INSTRUCTIONS
 from backend.services.trace_service import TraceStore, trace_event
 from backend.types.retrieval import (
@@ -35,10 +41,6 @@ from backend.types.retrieval import (
     Status,
 )
 
-POSTING_TARGET = 20
-SERPAPI_CALL_BUDGET = 5
-
-
 class ClarificationArguments(BaseModel):
     questions: list[str]
 
@@ -56,7 +58,7 @@ class SearchToolTerms(SearchToolKeywords):
 def request_clarification(questions: list[str]) -> list[str]:
     """Ask one to three targeted questions to resolve the role or hiring market."""
     questions = [question.strip() for question in questions]
-    if not 1 <= len(questions) <= 3 or not all(questions):
+    if not MIN_CLARIFICATION_QUESTIONS <= len(questions) <= MAX_CLARIFICATION_QUESTIONS or not all(questions):
         raise ValueError("Supply one to three clarification questions.")
     return questions
 
@@ -103,91 +105,83 @@ def _selected_cohorts(places: list[SearchPlace]) -> list[Cohort]:
     return cohorts
 
 
-def _build_graph(model: BaseChatModel | None, source: JobSource | None):
+def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
     async def fetch_pages(state: RetrievalState, keywords: str, cohorts: list[Cohort]) -> RetrievalState:
-        assert source is not None
         writer = get_stream_writer()
-        jobs = dict(state.get("jobs", {}))
+        requested = state.get("requested_keywords")
+        broaden = requested is not None
+        tried_keywords = [*state.get("tried_keywords", [])]
+        if keywords not in tried_keywords:
+            tried_keywords.append(keywords)
+        writer({"activity": {"phase": "searching", "message": f"Searching for {keywords}."}})
+        progress = state.get("provider_progress", {})
+        results = await fetch_parallel(providers, keywords, cohorts, progress, broaden=broaden)
+        merge = PostingMerge(state.get("jobs", {}), state.get("analysed_job_ids", []))
         active_cohorts = [cohort.copy() for cohort in cohorts]
-        failure: JobSourceError | None = None
-        invalid_rows = 0
-        valid_rows = 0
-        provider_calls = state.get("provider_calls", 0)
-
-        for cohort in active_cohorts:
-            if provider_calls >= SERPAPI_CALL_BUDGET or len(jobs) >= POSTING_TARGET:
-                break
-            if not cohort["has_more"]:
-                continue
-            writer({"activity": {"phase": "searching", "message": f"Searching {cohort['label']}."}})
-            provider_calls += 1
-            try:
-                page = await source.page(keywords, cohort)
-            except JobSourceUnavailable as error:
-                failure = error
-                break
-            except JobSourceError as error:
-                failure = error
-                continue
-
-            cohort["cursor"] = page.next_cursor
-            cohort["has_more"] = page.next_cursor is not None
-            cohort["searched"] = True
-            invalid_rows += page.invalid_rows
-            valid_rows += len(page.jobs)
-
-            for job in page.jobs:
-                existing = jobs.get(job.id)
-                if existing and cohort["label"] in existing["cohorts"]:
+        by_label = {cohort["label"]: cohort for cohort in active_cohorts}
+        errors = []
+        updates = {}
+        successful_pages = 0
+        for provider, result in zip(providers, results, strict=True):
+            progress = {**progress, provider.name: result.progress}
+            errors.extend(result.errors)
+            for cohort, page in result.pages:
+                if page.invalid_rows and not page.jobs:
+                    errors.append(f"{provider.name} · {cohort['label']}: no usable job records.")
                     continue
-                payload = dict(existing) if existing else job.model_dump(mode="json", by_alias=True, exclude_none=True)
-                payload["cohorts"] = [*payload.get("cohorts", []), cohort["label"]]
-                jobs[job.id] = payload
-                writer(payload)
+                successful_pages += 1
+                by_label[cohort["label"]]["searched"] = True
+                if page.invalid_rows:
+                    errors.append(f"{provider.name} · {cohort['label']}: some records could not be read.")
+        for provider, market, job in round_robin_rows(providers, results, cohorts, merge.jobs):
+            row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if update := merge.add(row, market, provider, allow_new=len(merge.jobs) < POSTING_TARGET):
+                updates[update["id"]] = update
+        for payload in updates.values():
+            writer(payload)
 
-        has_more = provider_calls < SERPAPI_CALL_BUDGET and len(jobs) < POSTING_TARGET and any(
-            cohort["has_more"] for cohort in active_cohorts
+        posting_count = len(merge.jobs)
+        has_more = has_search_capacity(providers, active_cohorts, progress, posting_count)
+        can_broaden = len(tried_keywords) <= MAX_SEARCH_BROADENINGS and has_search_capacity(
+            providers, active_cohorts, progress, posting_count, broaden=True,
         )
         stop = None
-        if not has_more:
-            if len(jobs) >= POSTING_TARGET:
-                stop = f"Reached the target of {POSTING_TARGET} distinct postings."
-            elif provider_calls >= SERPAPI_CALL_BUDGET:
-                stop = f"Reached the per-run budget of {SERPAPI_CALL_BUDGET} search requests."
-            elif not failure:
-                stop = "The provider returned no further page."
-        if isinstance(failure, JobSourceUnavailable):
-            outcome = _outcome("unavailable", message=str(failure))
-        elif failure:
-            outcome = _outcome("failed", has_more, str(failure))
-        elif invalid_rows and not valid_rows:
-            outcome = _outcome("failed", has_more, "The job source returned rows but no usable job records.")
-        elif invalid_rows:
-            outcome = _outcome("retrieved", has_more, "Some job records could not be read.")
+        if posting_count >= POSTING_TARGET:
+            stop = f"Reached the target of {POSTING_TARGET} distinct postings."
+        elif not has_more and not can_broaden:
+            stop = "There are no further eligible pages or search requests."
+        if posting_count:
+            status = "retrieved"
+        elif successful_pages:
+            status = "empty"
         else:
-            outcome = _outcome("retrieved" if jobs else "empty", has_more)
-
+            status = "failed"
+        message = " ".join(errors) if errors else None
         return {
-            "provider_calls": provider_calls,
+            "provider_calls": sum(item.get("attempts", 0) for item in progress.values()),
+            "provider_progress": progress,
+            "can_broaden": can_broaden,
+            "tried_keywords": tried_keywords,
+            "requested_keywords": None,
             "retrieval_stop": stop,
             "search_keywords": keywords,
             "cohorts": active_cohorts,
-            "jobs": jobs,
+            "jobs": merge.jobs,
             "questions": [],
-            "outcome": outcome,
+            "outcome": _outcome(status, has_more, message),
             "analysis": None,
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
-        if source is None:
-            return {"questions": [], "outcome": _outcome("unavailable", message="The SerpApi key has not been configured.")}
+        if not providers:
+            return {"questions": [], "outcome": _outcome("unavailable", message="No job sources are configured.")}
         if "search_keywords" in state:
-            return await fetch_pages(state, state["search_keywords"], state["cohorts"])
+            return await fetch_pages(state, state.get("requested_keywords") or state["search_keywords"], state["cohorts"])
         if model is None:
             return {"questions": [], "outcome": _outcome("unavailable", message="The Azure search model has not been configured.")}
 
         request = StartRetrieval.model_validate(state["request"])
-        unsupported = sorted({place.country.upper() for place in request.places if not source.supports_country(place.country)})
+        unsupported = sorted({place.country.upper() for place in request.places if not any(provider.source.supports_country(place.country) for provider in providers)})
         if unsupported:
             codes = ", ".join(unsupported)
             return {
@@ -206,7 +200,7 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
             terms = SearchTerms(keywords=keywords, country=country, location=location)
             if request.country is not None and terms.country != request.country:
                 raise ValueError("Search country must match the selected country.")
-            if not source.supports_country(terms.country):
+            if not any(provider.source.supports_country(terms.country) for provider in providers):
                 raise ValueError("The configured source does not support this search country.")
             area = _cohort(terms.country, request.location or terms.location)
             return await fetch_pages(state, terms.keywords, [area])
@@ -299,8 +293,10 @@ def _build_graph(model: BaseChatModel | None, source: JobSource | None):
 
 
 class RetrievalService:
-    def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None):
-        self._graph = _build_graph(model, source)
+    def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None, *,
+                 additional_sources: list[SearchProvider] | None = None):
+        providers = ([SearchProvider("SerpApi", source, SERPAPI_CALL_BUDGET)] if source else [])
+        self._graph = _build_graph(model, [*providers, *(additional_sources or [])])
         self._trace_store = trace_store
         self._running: set[str] = set()
 
@@ -309,7 +305,7 @@ class RetrievalService:
     ) -> AsyncGenerator[tuple[str, dict], None]:
         thread_id = (
             new_thread_id or str(uuid4())
-            if isinstance(request, (StartRetrieval, RerunRetrieval))
+            if isinstance(request, StartRetrieval)
             else str(request.thread_id)
         )
         trace = self._trace_store.run(thread_id, request, raw_request=raw_request) if self._trace_store else nullcontext()
@@ -322,8 +318,6 @@ class RetrievalService:
     async def _stream(self, request: RetrievalRequest, thread_id: str) -> AsyncGenerator[tuple[str, dict], None]:
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         locked_threads = {thread_id}
-        if isinstance(request, RerunRetrieval):
-            locked_threads.add(str(request.thread_id))
         if self._running & locked_threads:
             yield "end", _outcome("failed", message="This search is already in progress.")
             return
@@ -343,17 +337,18 @@ class RetrievalService:
                     graph_input = Command(resume=request.answer)
                 elif isinstance(request, LoadMore) and state.get("outcome", {}).get("hasMore"):
                     graph_input = {"action": "search"}
-                elif isinstance(request, AnalyseRetrieval) and state.get("jobs") and not snapshot.interrupts:
+                elif isinstance(request, AnalyseRetrieval) and (
+                    state.get("jobs") or state.get("outcome", {}).get("status") == "empty"
+                ) and not snapshot.interrupts:
                     graph_input = {"action": "analyse"}
-                elif isinstance(request, RerunRetrieval) and (keywords := (state.get("analysis") or {}).get("broaderKeywords")):
-                    await trace_event("rerun.approved", {"parentThreadId": str(request.thread_id), "keywords": keywords})
-                    graph_input = {
-                        "action": "search",
-                        "request": state["request"],
-                        "history": state.get("history", []),
-                        "search_keywords": keywords,
-                        "cohorts": [{**cohort, "cursor": None, "has_more": True, "searched": False} for cohort in state["cohorts"]],
-                    }
+                elif isinstance(request, RerunRetrieval) and state.get("can_broaden"):
+                    suggestion = (state.get("analysis") or {}).get("broaderKeywords", "")
+                    tried = {" ".join(term.casefold().split()) for term in state.get("tried_keywords", [])}
+                    if not suggestion.strip() or " ".join(suggestion.casefold().split()) in tried:
+                        yield "end", _outcome("failed", message="No new broader query is available.")
+                        return
+                    await trace_event("search.broadened", {"keywords": suggestion})
+                    graph_input = {"action": "search", "requested_keywords": suggestion}
                 else:
                     yield "end", _outcome("failed", message="This action is unavailable for the current search.")
                     return
@@ -381,7 +376,7 @@ class RetrievalService:
                 has_more = values.get("outcome", {}).get("hasMore", False)
                 if brief := values.get("analysis"):
                     yield "analysis", brief
-                    yield "end", _outcome("analysed", has_more)
+                    yield "end", {**_outcome("analysed", has_more), "canBroaden": values.get("can_broaden", False)}
                 else:
                     yield "end", _outcome(
                         "analysis_failed",
@@ -397,6 +392,7 @@ class RetrievalService:
                             for cohort in values.get("cohorts", [])
                         ],
                     }
-                yield "end", values.get("outcome") or _outcome("failed", message="The search stopped before completing.")
+                outcome = values.get("outcome") or _outcome("failed", message="The search stopped before completing.")
+                yield "end", {**outcome, "canBroaden": values.get("can_broaden", False)}
         finally:
             self._running.difference_update(locked_threads)

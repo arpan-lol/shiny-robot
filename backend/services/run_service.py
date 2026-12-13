@@ -151,7 +151,7 @@ class RunService:
     async def get(self, run_id: UUID) -> dict:
         return await asyncio.to_thread(self.store.get, run_id)
 
-    async def start(self, intake: StartRetrieval, *, parent_id: UUID | None = None) -> UUID:
+    async def start(self, intake: StartRetrieval) -> UUID:
         run_id = uuid4()
         locations = [place.name for place in intake.places] or ([intake.location] if intake.location else [])
         description = " · ".join(value for value in (intake.seniority, intake.work_arrangement, intake.request) if value)
@@ -159,8 +159,7 @@ class RunService:
             self.store.create, run_id, intake.model_dump(mode="json", by_alias=True),
             run_title(intake.role, locations), description or None,
         )
-        request = RerunRetrieval(threadId=parent_id, rerun=True) if parent_id else intake
-        self._launch(run_id, request)
+        self._launch(run_id, intake)
         return run_id
 
     async def answer(self, run_id: UUID, answer: str) -> None:
@@ -176,14 +175,6 @@ class RunService:
         if row["status"] != "completed" or not last_outcome.get("hasMore"):
             raise RunConflict("There are no further pages available for this run.")
         self._launch(run_id, LoadMore(threadId=run_id, loadMore=True))
-
-    async def broaden(self, run_id: UUID) -> UUID:
-        row = await self.get(run_id)
-        events = await asyncio.to_thread(self.store.after, run_id, 0)
-        analysis = next((event.payload for event in reversed(events) if event.event == "analysis"), {})
-        if row["status"] != "completed" or not analysis.get("broaderKeywords"):
-            raise RunConflict("This run has no broader query to use.")
-        return await self.start(StartRetrieval.model_validate(row["intake"]), parent_id=run_id)
 
     def _launch(self, run_id: UUID, request: RetrievalRequest) -> None:
         if run_id in self._tasks:
@@ -210,7 +201,7 @@ class RunService:
             async for event, payload in self.retrieval.stream(request, new_thread_id=str(run_id)):
                 if event == "market":
                     title = run_title(
-                        payload["keywords"] if isinstance(request, RerunRetrieval) else intake.role or payload["keywords"],
+                        intake.role or payload["keywords"],
                         [place.name for place in intake.places] or payload["locations"],
                     )
                     await self._append(run_id, "market", {"title": title}, title=title)
@@ -223,10 +214,10 @@ class RunService:
             if waiting:
                 await self._activity(run_id, "awaiting_answer", "Waiting for your answer.")
                 return
-            if outcome.get("status") == "empty":
+            if outcome.get("status") == "empty" and not outcome.get("canBroaden"):
                 await self._activity(run_id, "completed", "No postings matched the search.")
                 return
-            if outcome.get("status") != "retrieved":
+            if outcome.get("status") not in {"retrieved", "empty"}:
                 await self._activity(run_id, "failed", outcome.get("message") or "The search could not be completed.")
                 return
             await self._analyse_and_expand(run_id)
@@ -261,19 +252,28 @@ class RunService:
                 await self._activity(run_id, "failed", outcome.get("message") or "The brief could not be completed.")
                 return
             reason = report.get("moreEvidenceReason")
-            if not outcome.get("hasMore") or not reason:
+            broader = report.get("broaderKeywords")
+            next_request = None
+            next_message = None
+            if outcome.get("canBroaden") and broader:
+                next_request = RerunRetrieval(threadId=run_id, rerun=True)
+                next_message = f"Broadening the search to {broader}."
+            elif outcome.get("hasMore") and reason:
+                next_request = LoadMore(threadId=run_id, loadMore=True)
+                next_message = reason
+            if next_request is None:
                 await self._append(run_id, "analysis", report)
                 await self._append(run_id, "end", outcome)
                 await self._activity(run_id, "completed", "The market brief is ready.")
                 return
 
-            await self._activity(run_id, "searching", reason)
-            async for event, payload in self.retrieval.stream(LoadMore(threadId=run_id, loadMore=True)):
+            await self._activity(run_id, "searching", next_message)
+            async for event, payload in self.retrieval.stream(next_request):
                 if event == "end":
                     outcome = payload
                 elif event in {"activity", "job"}:
                     await self._append(run_id, event, payload, status=payload["phase"] if event == "activity" else None)
-            if outcome.get("status") != "retrieved":
+            if outcome.get("status") not in {"retrieved", "empty"}:
                 # The reviewed sample remains usable even if an extra provider call fails.
                 await self._append(run_id, "analysis", report)
                 await self._append(run_id, "end", {**outcome, "hasMore": False})
