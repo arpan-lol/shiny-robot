@@ -803,10 +803,25 @@ def _consultant_brief(brief: AnalysisBrief, role: str, notes: RunNotes | None) -
         if group.lower_bound_distribution and group.upper_bound_distribution:
             compensation.append(_distribution_text("Advertised lower bound", group.lower_bound_distribution))
             compensation.append(_distribution_text("Advertised upper bound", group.upper_bound_distribution))
-    if brief.salary.groups:
-        compensation.append("Use same-currency, same-period figures as a reference when checking the approved band.")
+    if len(brief.salary.groups) == 1:
+        group = brief.salary.groups[0]
+        lower, upper = group.lower_bound_distribution, group.upper_bound_distribution
+        if lower and upper:
+            compensation.append(
+                f"Start the budget discussion at {group.currency} {lower.median:,.2f} to {upper.median:,.2f} "
+                f"per {group.period}. Those are the typical advertised floor and ceiling. Check that the "
+                "approved band fits this role’s seniority and location before putting it in the ad."
+            )
+        else:
+            compensation.append("Check the observed range against the approved hiring budget before publishing.")
+    elif brief.salary.groups:
+        compensation.append("Use the figures that match the role’s currency and pay period when checking the approved band.")
     else:
-        compensation.append("There is no comparable advertised pay band. Confirm the approved range, currency and pay period before publishing.")
+        compensation.append(
+            "There is no comparable advertised pay band. Publish the approved base-pay range in the role’s "
+            "currency and state the pay period. If the budget is still open, get a benchmark for this "
+            "seniority and location before setting the range."
+        )
 
     publication_plan = []
     for finding in _leading_findings(brief.hiring_patterns):
@@ -864,8 +879,6 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
             sections.append("Insufficient posting evidence.")
         for finding in findings:
             support = f"Supported by {_postings(len(finding.evidence))}."
-            if finding.confidence:
-                support += f" Confidence: {finding.confidence}."
             sections.extend((
                 f"#### {_markdown_text(finding.label)}",
                 support,
@@ -976,6 +989,11 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
             markdown = intro + separator + _markdown_text(summary) + next_section + remaining
         markdown = re.sub(r"(?ms)^### Employers by posting count\n.*?(?=^#{2,3} |\Z)", "", markdown)
         markdown = re.sub(r"(?m)^## Run notes\n[\s\S]*\Z", "", markdown)
+        markdown = re.sub(
+            r"(?m)^(Supported by \d+ postings?\.) Confidence: (?:High|Medium|Low)\.$",
+            r"\1",
+            markdown,
+        )
         markdown = _clean_outlook_reason(markdown)
         if consultant and "## Insights" in markdown:
             markdown = markdown.replace("## Insights", "\n\n".join(_consultant_markdown(consultant)) + "\n\n## Insights", 1)
