@@ -322,15 +322,23 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
 }
 
 function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][number] }) {
+  const [showDetails, setShowDetails] = useState(false);
   const distributions = [
-    ['Lower-bound pay', group.lowerBoundDistribution],
-    ['Upper-bound pay', group.upperBoundDistribution],
+    ['Median lower bound', group.lowerBoundDistribution],
+    ['Median upper bound', group.upperBoundDistribution],
   ] as const;
-  return <div className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
-    <h5>{label}</h5>
-    <p>Median {group.currency} {distribution.median.toLocaleString()} / {group.period}</p>
-    <p className="report-count">Middle 50%: {group.currency} {distribution.q1.toLocaleString()}–{distribution.q3.toLocaleString()} / {group.period}</p>
-  </div>)}</div>;
+  const format = (amount: number) => amount.toLocaleString(group.currency === 'INR' ? 'en-IN' : undefined);
+  const observedRange = `${format(group.minimum)}–${format(group.maximum)}`;
+  if (!group.lowerBoundDistribution && !group.upperBoundDistribution) return <p>Advertised range {observedRange}</p>;
+  return <>
+    <dl className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
+      <dt>{label}</dt>
+      <dd>{format(distribution.median)}</dd>
+      {showDetails && <dd className="report-count">Middle 50% · {format(distribution.q1)}–{format(distribution.q3)}</dd>}
+    </div>)}</dl>
+    <button type="button" className="pay-detail-toggle" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>{showDetails ? 'Hide range details' : 'Show range details'}</button>
+    {showDetails && <p className="report-count">Full advertised range · {observedRange}</p>}
+  </>;
 }
 
 function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
@@ -383,14 +391,22 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       <div className="finding-rows">{analysis.hiringPatterns.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('pattern', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
     {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient') && <section className="run-report-group pay-report"><h2>Pay</h2>
-      {analysis.consultantBrief?.compensation?.trim() && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
-      {!analysis.consultantBrief?.compensation?.trim() && analysis.salary.status === 'insufficient' && <p className="report-note">Insufficient comparable pay evidence.</p>}
-      {analysis.salary.disclosure && <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} /></div>}
-      {analysis.salary.groups.length > 0 && <div className="pay-evidence-group"><h3>Reported compensation</h3>
+      {analysis.salary.disclosure && <>
+        <p className="pay-disclosure-line">Pay disclosed in {analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings{analysis.salary.disclosure.rate !== null && ` (${Math.round(analysis.salary.disclosure.rate * 100)}%)`}.</p>
+        <p className="report-count pay-comparable-count">Comparable postings: {analysis.salary.disclosure.comparablePostingCount}</p>
+        <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} /></div>
+      </>}
+      {analysis.salary.groups.length === 0 && <p className="pay-guidance">
+        {analysis.salary.disclosure ? 'There is no comparable advertised pay band. Confirm the approved base-pay range before publishing.' :
+          analysis.consultantBrief?.compensation || 'Insufficient comparable pay evidence.'}
+      </p>}
+      {analysis.salary.groups.length === 1 && <p className="pay-disclosure-line">Use the advertised medians as a reference when checking the approved pay band.</p>}
+      {analysis.salary.groups.length > 0 && <div className="pay-evidence-group">
       {analysis.salary.groups.map((group, index) => <article className="report-finding" id={findingId('pay', index)} tabIndex={-1} key={findingId('pay', index)}>
-        <h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4>
-        <p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} />
+        <h4>{group.currency} per {group.period}</h4>
+        <p className="report-count">Reported by {group.postingCount} postings</p>
         <PayDistribution group={group} />
+        <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} />
       </article>)}
       </div>}
     </section>}

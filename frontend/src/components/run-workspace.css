@@ -181,18 +181,19 @@
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
 .report-tag { display: inline-block; margin-inline-start: .45rem; padding: .12rem .45rem; border: 1px solid #d8deea; border-radius: 999px; color: #394866; font-size: .72rem; font-weight: 650; line-height: 1.35; vertical-align: .05em; }
 .pay-distributions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .9rem; margin-block: .9rem; }
-.pay-distribution { padding: .8rem .9rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); }
-.pay-distribution h5 { margin: 0; font-size: .86rem; font-weight: 650; }
-.pay-distribution p { margin-block: .35rem 0; font-size: .82rem; }
-.pay-distribution .report-evidence { margin-top: .65rem; }
+.pay-distribution dt { color: var(--run-muted); font-size: .82rem; }
+.pay-distribution dd { margin: .2rem 0 0; font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pay-distribution dd.report-count { font-size: .78rem; font-weight: 400; }
+.pay-detail-toggle { margin-top: .45rem; padding: 0; border: 0; background: transparent; color: var(--run-blue); font: inherit; font-size: .76rem; font-weight: 620; cursor: pointer; }
 .report-evidence { display: flex; flex-wrap: wrap; gap: .45rem; margin: .6rem 0; padding: 0; list-style: none; }
 .source-citation { display: inline-flex; max-width: min(100%, 14rem); align-items: center; gap: .4rem; margin-top: .45rem; padding: .2rem .5rem .2rem .25rem; overflow: hidden; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c !important; font-size: .73rem !important; font-weight: 580; cursor: pointer; }
 .source-citation > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-citation img { inline-size: 1rem; block-size: 1rem; object-fit: contain; }
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
 .pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
+.pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
+.pay-comparable-count { margin-top: .1rem !important; }
 .pay-evidence-group { margin-top: 1rem; }
-.pay-evidence-group > h3 { margin-bottom: .4rem; font-size: 1rem; font-weight: 680; }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }
 .posting-evidence-link:is(:hover, :focus-visible) { z-index: 2; }
