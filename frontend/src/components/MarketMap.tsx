@@ -254,8 +254,8 @@ export function MarketMap({
     const instance = new MapLibreMap({
       container: host.current,
       style: STYLE_URL,
-      center: [78.9, 20.6],
-      zoom: 4,
+      center: [63.5, 17.5],
+      zoom: 3.6,
       transformStyle: (_previous, next) => {
         delete next.glyphs;
         for (const layer of next.layers) {
@@ -308,9 +308,7 @@ export function MarketMap({
         stateRows.current = rows;
         const bounds = selectedRef.current.length ? placeBounds(selectedRef.current) : undefined;
         if (bounds) instance.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 56 });
-        else loadMapData<{ india: [number, number, number, number] }>("world.json.gz").then(({ india }) => {
-          if (active && !selectedRef.current.length) instance.fitBounds([[india[0], india[1]], [india[2], india[3]]], { padding: 40 });
-        }).catch(() => {});
+        else if (active && !selectedRef.current.length) instance.fitBounds([[30, -13], [97, 48]], { padding: 36, duration: 0 });
         for (const country of new Set(["IN", ...selectedRef.current.map(({ country }) => country)])) loadCountry(country);
       }).catch(() => {
         if (active) setMapUnavailable(true);

@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
+from time import perf_counter
 
 from backend.config import POSTING_TARGET
 from backend.public_errors import SOURCE_FAILED, SOURCE_UNAVAILABLE
@@ -52,6 +53,7 @@ async def fetch_provider(
     *,
     broaden: bool = False,
 ) -> ProviderPass:
+    started = perf_counter()
     areas = {name: value.copy() for name, value in progress.get("areas", {}).items()}
     if broaden:
         for value in areas.values():
@@ -101,6 +103,20 @@ async def fetch_provider(
                 await fail(cohort, error)
                 if next_progress.get("unavailable"):
                     break
+    if scheduled:
+        await trace_event("provider.pass", {
+            "provider": provider.name,
+            "keywords": keywords,
+            "markets": [cohort["label"] for cohort in scheduled],
+            "attempts": next_progress.get("attempts", 0) - progress.get("attempts", 0),
+            "elapsedSeconds": perf_counter() - started,
+            "pages": [
+                {"market": cohort["label"], "rows": len(page.jobs), "invalidRows": page.invalid_rows,
+                 "hasMore": page.next_cursor is not None}
+                for cohort, page in jobs
+            ],
+            "errors": errors,
+        })
     return ProviderPass(jobs, next_progress, errors)
 
 

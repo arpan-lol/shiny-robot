@@ -29,6 +29,8 @@ from backend.services.trace_service import TraceStore, trace_event
 from backend.types.retrieval import (
     AnalyseRetrieval,
     AnswerQuestions,
+    ClarificationAnswer,
+    ClarificationField,
     Cohort,
     LoadMore,
     Outcome,
@@ -42,8 +44,26 @@ from backend.types.retrieval import (
     Status,
 )
 
+class ClarificationFieldArguments(BaseModel):
+    id: str
+    label: str
+    type: Literal["text", "select"]
+    options: list[str]
+
+
 class ClarificationArguments(BaseModel):
-    questions: list[str]
+    fields: list[ClarificationFieldArguments]
+
+
+def clarification_value(response: ClarificationAnswer, fields: list[ClarificationField]) -> str | dict[str, str]:
+    if not fields and response.answer:
+        return response.answer
+    answers = response.answers
+    if not fields or answers is None or set(answers) != {field.id for field in fields}:
+        raise ValueError("Complete the requested clarification fields.")
+    if any(field.type == "select" and answers[field.id] not in field.options for field in fields):
+        raise ValueError("Select a listed clarification option.")
+    return answers
 
 
 class SearchToolKeywords(BaseModel):
@@ -56,12 +76,17 @@ class SearchToolTerms(SearchToolKeywords):
 
 
 @tool(args_schema=ClarificationArguments)
-def request_clarification(questions: list[str]) -> list[str]:
-    """Ask one to three targeted questions to resolve the role or hiring market."""
-    questions = [question.strip() for question in questions]
-    if not MIN_CLARIFICATION_QUESTIONS <= len(questions) <= MAX_CLARIFICATION_QUESTIONS or not all(questions):
-        raise ValueError("Supply one to three clarification questions.")
-    return questions
+def request_clarification(fields: list[ClarificationFieldArguments]) -> list[dict]:
+    """Build one to three form fields for missing or ambiguous hiring information."""
+    validated = [ClarificationField.model_validate(field.model_dump()) for field in fields]
+    if not MIN_CLARIFICATION_QUESTIONS <= len(validated) <= MAX_CLARIFICATION_QUESTIONS:
+        raise ValueError("Supply one to three clarification fields.")
+    if len({field.id for field in validated}) != len(validated):
+        raise ValueError("Field IDs must be unique.")
+    for field in validated:
+        if (field.type == "select") != bool(field.options) or len(set(field.options)) != len(field.options):
+            raise ValueError("Only select fields take distinct options.")
+    return [field.model_dump() for field in validated]
 
 
 def _outcome(status: Status, has_more: bool = False, message: str | None = None) -> Outcome:
@@ -107,7 +132,12 @@ def _selected_cohorts(places: list[SearchPlace]) -> list[Cohort]:
 
 
 def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
+    def selected_providers(state: RetrievalState) -> list[SearchProvider]:
+        selected = state.get("request", {}).get("sources")
+        return providers if selected is None else [provider for provider in providers if provider.name in selected]
+
     async def fetch_pages(state: RetrievalState, keywords: str, cohorts: list[Cohort]) -> RetrievalState:
+        providers = selected_providers(state)
         writer = get_stream_writer()
         requested = state.get("requested_keywords")
         broaden = requested is not None
@@ -158,6 +188,16 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         else:
             status = "failed"
         message = " ".join(errors) if errors else None
+        await trace_event("search.pass", {
+            "keywords": keywords,
+            "broadened": broaden,
+            "uniqueBefore": len(state.get("jobs", {})),
+            "uniqueAfter": posting_count,
+            "hasMore": has_more,
+            "canBroaden": can_broaden,
+            "progress": progress,
+            "stop": stop,
+        })
         return {
             "provider_calls": sum(item.get("attempts", 0) for item in progress.values()),
             "provider_progress": progress,
@@ -174,6 +214,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
+        providers = selected_providers(state)
         if not providers:
             return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
         if "search_keywords" in state:
@@ -208,6 +249,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
         intake = request.model_dump(exclude_none=True, exclude_defaults=True)
+        intake.pop("sources", None)
         if request.places:
             intake["places"] = [place.model_dump(exclude={"id"}, exclude_none=True) for place in request.places]
         payload = {
@@ -240,16 +282,25 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 
         if action is request_clarification:
             if result:
-                return {"questions": result}
+                return {"questions": [field["label"] for field in result], "clarification_fields": result}
             return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
         return result
 
     def ask(state: RetrievalState) -> RetrievalState:
         questions = state["questions"]
-        answer = interrupt({"questions": questions})
+        fields = state.get("clarification_fields", [])
+        answer = interrupt({"questions": questions, **({"fields": fields} if fields else {})})
+        record = {"questions": questions, "answer": answer}
+        if isinstance(answer, dict):
+            record = {
+                "questions": questions,
+                "answer": "\n".join(f"{field['label']} {answer[field['id']]}" for field in fields),
+                "answers": answer,
+            }
         return {
-            "history": [*state.get("history", []), {"questions": questions, "answer": answer}],
+            "history": [*state.get("history", []), record],
             "questions": [],
+            "clarification_fields": [],
         }
 
     def after_search(state: RetrievalState) -> Literal["Ask", "__end__"]:
@@ -298,9 +349,13 @@ class RetrievalService:
     def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None, *,
                  additional_sources: list[SearchProvider] | None = None):
         providers = ([SearchProvider("SerpApi", source, SERPAPI_CALL_BUDGET)] if source else [])
-        self._graph = _build_graph(model, [*providers, *(additional_sources or [])])
+        self._providers = [*providers, *(additional_sources or [])]
+        self._graph = _build_graph(model, self._providers)
         self._trace_store = trace_store
         self._running: set[str] = set()
+
+    def source_ids(self) -> set[str]:
+        return {provider.name for provider in self._providers}
 
     async def stream(
         self, request: RetrievalRequest, raw_request: dict | None = None, *, new_thread_id: str | None = None
@@ -336,7 +391,13 @@ class RetrievalService:
                 snapshot = await self._graph.aget_state(previous_config)
                 state: RetrievalState = snapshot.values
                 if isinstance(request, AnswerQuestions) and snapshot.interrupts:
-                    graph_input = Command(resume=request.answer)
+                    fields = [ClarificationField.model_validate(field) for field in state.get("clarification_fields", [])]
+                    try:
+                        answer = clarification_value(request, fields)
+                    except ValueError:
+                        yield "end", _outcome("failed", message="Complete the requested clarification fields.")
+                        return
+                    graph_input = Command(resume=answer)
                 elif isinstance(request, LoadMore) and state.get("outcome", {}).get("hasMore"):
                     graph_input = {"action": "search"}
                 elif isinstance(request, AnalyseRetrieval) and (

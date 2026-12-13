@@ -39,7 +39,6 @@ class ApifyClient:
     api_token: str = field(repr=False)
     actor_id: str
     max_total_charge_usd: float
-    page_size: int
 
     def supports_country(self, country: str) -> bool:
         actor_id = self.actor_id.replace("~", "/")
@@ -60,11 +59,10 @@ class ApifyClient:
         country = cohort["country"]
         if not self.supports_country(country):
             raise JobSourceError("The selected Apify Actor does not support this country.")
-        body = _actor_input(actor_id, keywords, country, cohort["location"], self.page_size)
+        body = _actor_input(actor_id, keywords, country, cohort["location"])
         params = {
             "maxTotalChargeUsd": str(self.max_total_charge_usd),
             "restartOnError": "false",
-            "limit": str(self.page_size),
         }
         if fields := _DIRECT_FIELDS.get(actor_id):
             params["fields"] = fields
@@ -92,24 +90,23 @@ def _indeed_country(country: str) -> str:
     return "uk" if country == "gb" else country
 
 
-def _actor_input(actor_id: str, keywords: str, country: str, location: str | None, page_size: int) -> dict:
+def _actor_input(actor_id: str, keywords: str, country: str, location: str | None) -> dict:
     if actor_id == CAREER_SITE_ACTOR:
-        return {"titleKeywords": [keywords], "locations": [location or country.upper()], "maxResults": page_size}
+        return {"titleKeywords": [keywords], "locations": [location or country.upper()]}
     if actor_id == LINKEDIN_ACTOR:
         return {
             "keywords": keywords,
             "location": location or _LINKEDIN_COUNTRY_NAMES.get(country, country.upper()),
-            "limitPerSource": page_size,
             "scrapeCompany": False,
             "splitByLocation": False,
         }
     if actor_id == GOOGLE_JOBS_ACTOR:
-        body = {"queries": [keywords], "countryCode": country, "maxResultsPerQuery": page_size}
+        body = {"queries": [keywords], "countryCode": country}
     elif actor_id == INDEED_ACTOR:
-        body = {"query": keywords, "country": _indeed_country(country), "count": page_size}
+        body = {"query": keywords, "country": _indeed_country(country)}
     else:
         # The Naukri Actor tries a proxy after a block if this setting is omitted.
-        body = {"searchQuery": keywords, "maxJobs": page_size, "proxyConfiguration": {"useApifyProxy": False}}
+        body = {"searchQuery": keywords, "proxyConfiguration": {"useApifyProxy": False}}
     if location:
         body["location"] = location
     return body

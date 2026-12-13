@@ -12,10 +12,11 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from backend.services.retrieval_service import RetrievalService
+from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
-    AnalyseRetrieval, AnswerQuestions, LoadMore, RerunRetrieval, RetrievalRequest, StartRetrieval,
+    AnalyseRetrieval, AnswerQuestions, ClarificationAnswer, ClarificationField, LoadMore, RerunRetrieval,
+    RetrievalRequest, StartRetrieval,
 )
 
 logger = logging.getLogger(__name__)
@@ -162,11 +163,15 @@ class RunService:
         self._launch(run_id, intake)
         return run_id
 
-    async def answer(self, run_id: UUID, answer: str) -> None:
+    async def answer(self, run_id: UUID, response: ClarificationAnswer) -> None:
         row = await self.get(run_id)
         if row["status"] != "awaiting_answer":
             raise RunConflict("This run is not waiting for an answer.")
-        self._launch(run_id, AnswerQuestions(threadId=run_id, answer=answer))
+        events = await asyncio.to_thread(self.store.after, run_id, 0)
+        payload = next((event.payload for event in reversed(events) if event.event == "questions"), {})
+        fields = [ClarificationField.model_validate(field) for field in payload.get("fields", [])]
+        clarification_value(response, fields)
+        self._launch(run_id, AnswerQuestions(threadId=run_id, **response.model_dump()))
 
     async def more(self, run_id: UUID) -> None:
         row = await self.get(run_id)

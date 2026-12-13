@@ -10,24 +10,19 @@ from uuid import UUID
 import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
 
 from backend import public_errors
-from backend.controllers.retrieval_controller import retrieval_controller
+from backend.controllers.retrieval_controller import SOURCE_LABELS, retrieval_controller
 from backend.services.retrieval_service import RetrievalService
 from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore
 from backend.services.sse_service import server_sent_events
-from backend.types.retrieval import NonBlank, RetrievalRequest, StartRetrieval
+from backend.types.retrieval import ClarificationAnswer, RetrievalRequest, StartRetrieval
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/runs")
 _runs: RunService | None = None
 Retrieval = Annotated[RetrievalService, Depends(retrieval_controller)]
-
-
-class Answer(BaseModel):
-    answer: NonBlank
 
 
 async def run_service(retrieval: Retrieval) -> RunService:
@@ -49,12 +44,23 @@ Runs = Annotated[RunService, Depends(run_service)]
 
 @router.post("", status_code=202)
 async def start_run(request: StartRetrieval, runs: Runs):
+    if request.sources is not None and (not request.sources or set(request.sources) - runs.retrieval.source_ids()):
+        raise HTTPException(422, "Select at least one available job source.")
     return {"id": await runs.start(request)}
 
 
 @router.get("")
 async def list_runs(runs: Runs):
     return await runs.list_runs()
+
+
+@router.get("/sources")
+async def list_sources(retrieval: Retrieval):
+    available = retrieval.source_ids()
+    return {"sources": [
+        {"id": source, "label": label, "available": source in available, "enabled": source in available}
+        for source, label in SOURCE_LABELS.items()
+    ]}
 
 
 async def find_run(run_id: UUID, runs: RunService) -> dict:
@@ -71,10 +77,12 @@ async def get_run(run_id: UUID, runs: Runs):
 
 
 @router.post("/{run_id}/answer", status_code=202)
-async def answer_run(run_id: UUID, body: Answer, runs: Runs):
+async def answer_run(run_id: UUID, body: ClarificationAnswer, runs: Runs):
     await find_run(run_id, runs)
     try:
-        await runs.answer(run_id, body.answer)
+        await runs.answer(run_id, body)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     except RunConflict:
         raise HTTPException(409, public_errors.ACTION_CONFLICT) from None
     return {"id": run_id}

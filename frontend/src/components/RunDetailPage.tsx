@@ -102,7 +102,10 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
         });
       });
       listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'] })));
-      listen('questions', (data) => update((current) => ({ ...current, questions: (data as { questions: string[] }).questions })));
+      listen('questions', (data) => {
+        const payload = data as { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
+        update((current) => ({ ...current, questions: Array.isArray(payload) ? { questions: payload } : payload }));
+      });
       listen('end', (data) => {
         const end = data as { status: string; hasMore: boolean; message?: string };
         update((current) => ({ ...current, hasMore: end.hasMore, error: end.status === 'analysis_failed'
@@ -130,7 +133,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     };
   }, [runId]);
 
-  async function submitAnswer(answer: string) {
+  async function submitAnswer(answer: string | Record<string, string>) {
     if (!runId) return;
     setRun((current) => current ? { ...current, error: undefined } : current);
     try {

@@ -9,6 +9,7 @@ export interface ScoutIntake {
   seniority?: string;
   workArrangement?: string;
   currency?: string;
+  sources?: string[];
 }
 
 export interface JobPosting {
@@ -61,7 +62,7 @@ export interface MarketAnalysis {
     clarifications: { questions: string[]; answer: string }[];
     assumptions: string[];
   };
-  observedDemand?: { postingCount: number; employerCount: number };
+  observedDemand?: { postingCount: number; employerCount: number; topEmployers?: { name: string; postingCount: number }[]; datedPostingCount?: number; unknownDateCount?: number; earliestPostedAt?: string; latestPostedAt?: string };
   hiringOutlook?: {
     label: 'Favourable' | 'Competitive' | 'Hard to fill' | 'Insufficient evidence';
     reason: string;
@@ -74,7 +75,7 @@ type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable' | 'analysed' |
 
 type EventPayloads = {
   run: { threadId: string };
-  questions: { questions: string[] };
+  questions: { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
   job: JobPosting;
   analysis: MarketAnalysis;
   end: { status: EndStatus; hasMore: boolean; message?: string };

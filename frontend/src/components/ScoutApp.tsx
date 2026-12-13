@@ -5,6 +5,16 @@ import { listRuns, startRun, type RunSummary } from '../services/runs.service';
 import { LocationSearch, MarketMap } from './MarketMap';
 import RunHistory from './RunHistory';
 
+type ScoutSource = { id: string; label: string; available: boolean; enabled: boolean };
+const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources';
+
+async function listSources(): Promise<ScoutSource[]> {
+  const response = await fetch('/api/runs/sources');
+  if (!response.ok) throw new Error('Search sources could not be loaded.');
+  const result = await response.json() as { sources?: ScoutSource[] };
+  return Array.isArray(result.sources) ? result.sources : [];
+}
+
 function field(form: FormData, name: string) {
   return String(form.get(name) ?? '').trim() || undefined;
 }
@@ -19,12 +29,42 @@ export default function ScoutApp() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sources, setSources] = useState<ScoutSource[]>([]);
+  const [selectedSources, setSelectedSources] = useState<string[]>([]);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
+  const [sourcesError, setSourcesError] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
+  const settingsToggle = useRef<HTMLButtonElement>(null);
+  const settingsClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setReady(true);
     if (window.location.hash === '#runs') setHistoryOpen(true);
   }, []);
+
+  useEffect(() => {
+    let current = true;
+    listSources().then((items) => {
+      if (!current) return;
+      setSources(items);
+      let stored: string[] | null = null;
+      try {
+        const value = window.localStorage.getItem(SOURCE_PREFS_KEY);
+        if (value) stored = JSON.parse(value) as string[];
+      } catch { /* use server defaults when saved preferences are unreadable */ }
+      setSelectedSources(stored ? stored.filter((id) => items.some((source) => source.id === id && source.available)) : items.filter((source) => source.available && source.enabled).map((source) => source.id));
+      setSourcesLoaded(true);
+    }).catch((cause: unknown) => {
+      if (current) { setSourcesError(cause instanceof Error ? cause.message : 'Search sources could not be loaded.'); setSourcesLoaded(true); }
+    });
+    return () => { current = false; };
+  }, []);
+
+  function changeSources(ids: string[]) {
+    setSelectedSources(ids);
+    try { window.localStorage.setItem(SOURCE_PREFS_KEY, JSON.stringify(ids)); } catch { /* preferences still apply for this session */ }
+  }
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -36,6 +76,23 @@ export default function ScoutApp() {
       .finally(() => { if (active) setRunsLoading(false); });
     return () => { active = false; };
   }, [historyOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    settingsClose.current?.focus();
+    const handleKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setSettingsOpen(false); return; }
+      if (event.key !== 'Tab') return;
+      const focusable = document.querySelectorAll<HTMLElement>('.scout-settings-panel button, .scout-settings-panel input:not(:disabled)');
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', handleKeys);
+    return () => { window.removeEventListener('keydown', handleKeys); settingsToggle.current?.focus(); };
+  }, [settingsOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -65,6 +122,7 @@ export default function ScoutApp() {
       seniority: field(form, 'seniority'),
       workArrangement: field(form, 'workArrangement'),
       currency: field(form, 'currency'),
+      ...(sourcesLoaded && sources.length && selectedSources.slice().sort().join('|') !== sources.filter((source) => source.available && source.enabled).map((source) => source.id).sort().join('|') ? { sources: selectedSources } : {}),
     };
 
     setError(undefined);
@@ -84,9 +142,14 @@ export default function ScoutApp() {
       <section className="scout-intake" aria-labelledby="intake-heading">
         <header className="scout-heading">
           <div className="scout-brand"><img className="scout-app-mark" src="/tent-solid-full.svg" alt="" aria-hidden="true" /><h1 id="intake-heading">Talent Market Scout</h1></div>
+          <nav className="scout-quick-actions" aria-label="Scout options">
           <button ref={historyToggle} className="scout-history-toggle" type="button" aria-expanded={historyOpen} aria-haspopup="dialog" aria-controls="scout-history" onClick={() => setHistoryOpen((open) => !open)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span>Your runs</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span className="visually-hidden">Your runs</span>
           </button>
+          <button ref={settingsToggle} className="scout-settings-toggle" type="button" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)} aria-label="Search settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/><path d="m19.2 13.8 1.1.9-1.5 2.6-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.9l-1.4.5L8 14.7l1.1-.9a7.4 7.4 0 0 1 0-1.8L8 11.1l1.5-2.6 1.4.5a7.8 7.8 0 0 1 1.5-.9l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.5.9l1.4-.5 1.5 2.6-1.1.9a7.4 7.4 0 0 1 0 1.8Z" transform="translate(-1 -1)"/></svg>
+          </button>
+          </nav>
         </header>
         <form onSubmit={start} aria-busy={active}>
           <fieldset className="intake-fields" disabled={!ready || active}>
@@ -123,6 +186,24 @@ export default function ScoutApp() {
         </form>
         <noscript>Enable JavaScript to start a market search.</noscript>
       </section>
+
+      {settingsOpen && <>
+        <button className="scout-settings-backdrop" type="button" aria-label="Close search settings" onClick={() => setSettingsOpen(false)} />
+        <section className="scout-settings-panel" role="dialog" aria-modal="true" aria-labelledby="scout-settings-title">
+          <button ref={settingsClose} className="scout-settings-close" type="button" onClick={() => setSettingsOpen(false)} aria-label="Close search settings">×</button>
+          <h2 id="scout-settings-title">Search sources</h2>
+          {!sourcesLoaded && <p role="status">Loading sources…</p>}
+          {sourcesError && <p className="run-inline-message run-inline-error" role="alert">{sourcesError}</p>}
+          <ul className="scout-source-list">{sources.map((source) => <li key={source.id}>
+            <label className={!source.available ? 'source-unavailable' : ''}>
+              <input type="checkbox" checked={selectedSources.includes(source.id)} disabled={!source.available || !sourcesLoaded}
+                onChange={(event) => changeSources(event.currentTarget.checked ? [...selectedSources, source.id] : selectedSources.filter((id) => id !== source.id))} />
+              <span>{source.label}</span>{!source.available && <small>Unavailable</small>}
+            </label>
+          </li>)}</ul>
+          <button type="button" className="scout-primary" onClick={() => setSettingsOpen(false)}>Done</button>
+        </section>
+      </>}
 
       <section className="scout-map" aria-label="Search area">
         <MarketMap selectedLocations={selectedLocations} onSelectionChange={setSelectedLocations} />

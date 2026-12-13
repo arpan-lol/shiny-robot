@@ -2,8 +2,9 @@
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from html import escape
 from statistics import quantiles
 from urllib.parse import quote as url_quote
@@ -26,6 +27,7 @@ from backend.services.trace_service import trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
     ClarificationRecord,
+    EmployerDemand,
     EvidenceConfidence,
     Finding,
     HiringDifficulty,
@@ -148,6 +150,34 @@ def _employer_names(jobs: Iterable[dict]) -> set[str]:
         for job in jobs
         if (company := job.get("company")) and company.strip()
     }
+
+
+def _observed_demand(jobs: dict[str, dict]) -> ObservedDemand:
+    employer_counts: Counter[str] = Counter()
+    employer_labels: dict[str, str] = {}
+    posted_dates = []
+    for job in jobs.values():
+        if company := " ".join((job.get("company") or "").split()):
+            employer = company.casefold()
+            employer_labels.setdefault(employer, company)
+            employer_counts[employer] += 1
+        if posted_at := job.get("created"):
+            try:
+                posted_dates.append(datetime.fromisoformat(posted_at).date())
+            except ValueError:
+                continue
+
+    employers = sorted(employer_counts, key=lambda employer: (-employer_counts[employer], employer))
+    return ObservedDemand(
+        postingCount=len(jobs),
+        employerCount=len(employers),
+        topEmployers=[EmployerDemand(name=employer_labels[employer], postingCount=employer_counts[employer])
+                      for employer in employers],
+        datedPostingCount=len(posted_dates),
+        unknownDateCount=len(jobs) - len(posted_dates),
+        earliestPostedAt=min(posted_dates).isoformat() if posted_dates else None,
+        latestPostedAt=max(posted_dates).isoformat() if posted_dates else None,
+    )
 
 
 def _confidence(job_ids: Iterable[str], jobs: dict[str, dict]) -> EvidenceConfidence:
@@ -539,6 +569,7 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         "Duplicate source rows are merged before analysis. Each retained posting counts once.",
         "The count covers the retrieved sample from the job sources.",
         "Employer counts use names as advertised, with differences in capitalisation and spacing combined.",
+        "Posting dates use provider-reported dates. Google Jobs relative ages are estimated from the search snapshot. Missing or ambiguous dates are listed as unknown.",
         "Finding confidence reflects citation support. High findings have verified citations from multiple named employers. "
         "Medium findings recur across postings without multiple named employers. Low findings have at most one exact citation.",
         "A posting can appear in the search for a nearby area or a remote role. The searched areas describe the query scope.",
@@ -673,6 +704,18 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         count = demand.employer_count
         employers = f"{count} identifiable {'employer' if count == 1 else 'employers'}"
         sections.extend(("## Observed demand", f"{_postings(demand.posting_count)} and {employers} in the retrieved sample."))
+        if demand.top_employers:
+            sections.append("### Employers by posting count")
+            sections.extend(f"- {_markdown_text(employer.name)} · {_postings(employer.posting_count)}"
+                            for employer in demand.top_employers)
+        if demand.dated_posting_count is not None and demand.unknown_date_count is not None:
+            sections.append("### Posting dates")
+            if demand.earliest_posted_at and demand.latest_posted_at:
+                date_range = demand.earliest_posted_at
+                if demand.latest_posted_at != demand.earliest_posted_at:
+                    date_range += f" to {demand.latest_posted_at}"
+                sections.append(f"Reported posting dates for {_postings(demand.dated_posting_count)} · {date_range}.")
+            sections.append(f"Unknown posting date for {_postings(demand.unknown_date_count)}.")
     if outlook := brief.hiring_outlook:
         sections.extend(("## Hiring outlook", f"**{outlook.label}**. {_markdown_text(outlook.reason)}"))
         sections.extend(source(evidence) for evidence in outlook.evidence)
@@ -758,7 +801,6 @@ async def analyse_postings(
             f"Analysis could not read all the text for {_postings(len(failed_posting_ids))}. Findings use the material that could be read."
         )
     role = state.get("request", {}).get("role") or notes.keywords
-    employer_names = _employer_names(jobs.values())
     posting_batches = [item for item in extractions if item.batch_has_postings]
     outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
     needs_more_search = bool(suggestion or (gap and context["more_pages_available"]))
@@ -782,7 +824,7 @@ async def analyse_postings(
         salary=salary,
         recommendations=_recommendations(jobs, skills, salary),
         runNotes=notes,
-        observedDemand=ObservedDemand(postingCount=notes.posting_count, employerCount=len(employer_names)),
+        observedDemand=_observed_demand(jobs),
         hiringOutlook=outlook,
         hiringDifficulty=HiringDifficulty(
             status="insufficient" if outlook.label == "Insufficient evidence" else "assessed",

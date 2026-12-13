@@ -17,7 +17,6 @@ class JoobleClient:
     api_key: str = field(repr=False)
     country: str
     domain: str
-    page_size: int
 
     def supports_country(self, country: str) -> bool:
         return self.country == country
@@ -28,15 +27,16 @@ class JoobleClient:
         if not self.api_key or self.domain not in domains or not self.supports_country(cohort["country"]):
             raise JobSourceUnavailable("Jooble requires a key and matching regional domain for this location.")
 
-        cursor = cohort.get("cursor")
-        page = int(cursor) if cursor is not None else FIRST_PAGE
+        page, rows_seen = FIRST_PAGE, 0
+        if cursor := cohort.get("cursor"):
+            page_text, rows_seen_text = cursor.split(":", 1)
+            page, rows_seen = int(page_text), int(rows_seen_text)
         document = await post_json(
             "jooble", self.domain, f"/api/{quote(self.api_key, safe='')}",
             {
                 "keywords": keywords,
                 "location": cohort["location"] or cohort["label"],
                 "page": page,
-                "ResultOnPage": self.page_size,
             },
             secret=self.api_key,
             trace_path="/api/[REDACTED]",
@@ -45,9 +45,10 @@ class JoobleClient:
         if not isinstance(rows, list):
             raise JobSourceError("Jooble did not return a usable search response.")
         total = document.get("totalCount")
-        has_more = bool(rows) and isinstance(total, int) and page * self.page_size < total
+        rows_seen += len(rows)
+        has_more = bool(rows) and isinstance(total, int) and rows_seen < total
         jobs = [job for row in rows if (job := _job_from_row(row)) is not None]
-        return JobPage(jobs, len(rows) - len(jobs), str(page + 1) if has_more else None)
+        return JobPage(jobs, len(rows) - len(jobs), f"{page + 1}:{rows_seen}" if has_more else None)
 
 
 def _job_from_row(row: object) -> Job | None:

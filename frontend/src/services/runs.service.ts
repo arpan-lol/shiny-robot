@@ -10,7 +10,7 @@ export type RunStreamEvent =
   | { type: 'market'; data: { title: string } }
   | { type: 'job'; data: JobPosting & { logo?: string | null } }
   | { type: 'analysis'; data: MarketAnalysis }
-  | { type: 'questions'; data: { questions: string[] } }
+  | { type: 'questions'; data: { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] } }
   | { type: 'end'; data: { status: string; hasMore: boolean; message?: string } };
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -46,9 +46,9 @@ export function getRun(runId: string) {
   return requestJson<RunRecord>(`/api/runs/${encodeURIComponent(runId)}`);
 }
 
-export function answerRun(runId: string, answer: string) {
+export function answerRun(runId: string, answer: string | Record<string, string>) {
   return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/answer`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answer }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(typeof answer === 'string' ? { answer } : { answers: answer }),
   });
 }
 

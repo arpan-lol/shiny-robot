@@ -3,8 +3,8 @@
 import os
 from functools import cache
 
-from backend.config import APIFY_CALL_BUDGET, JOOBLE_CALL_BUDGET, SOURCE_PAGE_SIZE
-from backend.services.apify_service import ApifyClient
+from backend.config import APIFY_CALL_BUDGET, JOOBLE_CALL_BUDGET
+from backend.services.apify_service import ApifyClient, INDEED_ACTOR, LINKEDIN_ACTOR, NAUKRI_ACTOR, SUPPORTED_ACTORS
 from backend.services.employer_feeds import EmployerFeedsClient
 from backend.services.jooble_service import JoobleClient
 from backend.services.model_service import configured_search_model
@@ -12,6 +12,16 @@ from backend.services.parallel_search import SearchProvider
 from backend.services.retrieval_service import RetrievalService
 from backend.services.serpapi_service import SerpApiClient
 from backend.services.trace_service import TraceStore
+
+
+SOURCE_LABELS = {
+    "SerpApi": "Google Jobs · SerpApi",
+    "Employer feeds": "Employer feeds · Greenhouse, Ashby, Lever",
+    "Jooble": "Jooble",
+    f"Apify · {LINKEDIN_ACTOR}": "LinkedIn · Apify",
+    f"Apify · {INDEED_ACTOR}": "Indeed · Apify",
+    f"Apify · {NAUKRI_ACTOR}": "Naukri · Apify",
+}
 
 
 async def retrieval_controller() -> RetrievalService:
@@ -31,7 +41,7 @@ def _configured_retrieval() -> RetrievalService:
     jooble_country = os.getenv("JOOBLE_COUNTRY", "").strip()
     jooble_domain = os.getenv("JOOBLE_DOMAIN", "").strip()
     if jooble_key and jooble_country and jooble_domain:
-        client = JoobleClient(api_key=jooble_key, country=jooble_country, domain=jooble_domain, page_size=SOURCE_PAGE_SIZE)
+        client = JoobleClient(api_key=jooble_key, country=jooble_country, domain=jooble_domain)
         providers.append(SearchProvider("Jooble", client, JOOBLE_CALL_BUDGET))
 
     apify_token = os.getenv("APIFY_API_TOKEN", "").strip()
@@ -40,7 +50,10 @@ def _configured_retrieval() -> RetrievalService:
     if apify_token and actors and charge:
         actor_ids = dict.fromkeys(actor.strip().replace("~", "/") for actor in actors.split(",") if actor.strip())
         for actor_id in actor_ids:
-            client = ApifyClient(api_token=apify_token, actor_id=actor_id, max_total_charge_usd=float(charge), page_size=SOURCE_PAGE_SIZE)
+            if actor_id not in SUPPORTED_ACTORS:
+                continue
+            SOURCE_LABELS.setdefault(f"Apify · {actor_id}", f"Apify · {actor_id}")
+            client = ApifyClient(api_token=apify_token, actor_id=actor_id, max_total_charge_usd=float(charge))
             providers.append(SearchProvider(f"Apify · {actor_id}", client, APIFY_CALL_BUDGET, budget_group="Apify"))
     database_url = os.getenv("DATABASE_URL", "").strip()
     trace_store = TraceStore(database_url) if database_url else None

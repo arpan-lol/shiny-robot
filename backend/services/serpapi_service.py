@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
@@ -17,6 +19,8 @@ COUNTRIES = frozenset((
     "ec eg es fr ga gb gh gm gr gt gy hk hn ht id in iq it jm jo jp kw lk ly ma ml mu mx my mz na ng ni nl "
     "om pa pe ph pk pr ps pt py qa ru rw sa sg sl sn sr st sv td tg th tn tt tw ug uk us uy vc ve vi vn za zm zw"
 ).split())
+
+_POSTING_AGE = re.compile(r"(\d+) (minute|hour|day|week)s? ago", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -39,12 +43,14 @@ class SerpApiClient:
         if cursor:
             params["next_page_token"] = cursor
         document = await _get_json(params)
+        metadata = _object(document.get("search_metadata"))
+        observed_at = _search_timestamp(metadata)
         rows = document.get("jobs_results")
-        if rows is None and _object(document.get("search_metadata")).get("status") == "Success":
+        if rows is None and metadata.get("status") == "Success":
             rows = []
         if not isinstance(rows, list):
             raise JobSourceError("Google Jobs did not return a usable search response.")
-        jobs = [job for row in rows if (job := _job_from_row(row)) is not None]
+        jobs = [job for row in rows if (job := _job_from_row(row, observed_at)) is not None]
         next_cursor = _text(_object(document.get("serpapi_pagination")).get("next_page_token"))
         if next_cursor == cursor:
             next_cursor = None
@@ -111,7 +117,39 @@ def _link(value: object) -> str | None:
     return None
 
 
-def _job_from_row(value: object) -> Job | None:
+def _search_timestamp(metadata: dict) -> datetime | None:
+    for key in ("processed_at", "created_at"):
+        if timestamp := _text(metadata.get(key)):
+            if timestamp.endswith(" UTC"):
+                timestamp = timestamp.removesuffix(" UTC") + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(timestamp)
+            except ValueError:
+                continue
+            if parsed.tzinfo is not None:
+                return parsed
+    return None
+
+
+def _posting_date(posted_at: object, observed_at: datetime | None) -> str | None:
+    if not (label := _text(posted_at)):
+        return None
+    try:
+        return datetime.fromisoformat(label).date().isoformat()
+    except ValueError:
+        pass
+    # Relative ages are display estimates and must use the provider snapshot time,
+    # including for responses served from cache. Leave open-ended ages unknown.
+    if observed_at is None or not (age := _POSTING_AGE.fullmatch(label)):
+        return None
+    amount, unit = age.groups()
+    try:
+        return (observed_at - timedelta(**{unit.lower() + "s": int(amount)})).date().isoformat()
+    except (OverflowError, ValueError):
+        return None
+
+
+def _job_from_row(value: object, observed_at: datetime | None = None) -> Job | None:
     row = _object(value)
     job_id = _text(row.get("job_id"))
     title = _text(row.get("title"))
@@ -130,4 +168,5 @@ def _job_from_row(value: object) -> Job | None:
         source=_text(row.get("via")) or "Google Jobs",
         logo=_link(row.get("thumbnail")),
         url=url or _link(row.get("share_link")),
+        created=_posting_date(_object(row.get("detected_extensions")).get("posted_at"), observed_at),
     )

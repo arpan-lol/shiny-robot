@@ -3,7 +3,7 @@
 from typing import Annotated, Literal, NotRequired, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints, model_validator
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CountryCode = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z]{2}$")]
@@ -29,13 +29,35 @@ class StartRetrieval(BaseModel):
     work_arrangement: NonBlank | None = Field(default=None, alias="workArrangement")
     currency: NonBlank | None = None
     places: list[SearchPlace] = Field(default_factory=list)
+    sources: list[NonBlank] | None = None
 
 
-class AnswerQuestions(BaseModel):
+class ClarificationField(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: NonBlank
+    label: NonBlank
+    type: Literal["text", "select"]
+    options: list[NonBlank]
+
+
+class ClarificationAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: NonBlank | None = None
+    answers: dict[NonBlank, NonBlank] | None = None
+
+    @model_validator(mode="after")
+    def validate_choice(self):
+        if bool(self.answer) == bool(self.answers):
+            raise ValueError("Provide one answer or the completed form.")
+        return self
+
+
+class AnswerQuestions(ClarificationAnswer):
     model_config = ConfigDict(extra="forbid")
 
     thread_id: UUID = Field(alias="threadId")
-    answer: NonBlank
 
 
 class LoadMore(BaseModel):
@@ -157,10 +179,21 @@ class HiringDifficulty(BaseModel):
     message: NonBlank
 
 
+class EmployerDemand(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+    name: NonBlank
+    posting_count: int = Field(alias="postingCount")
+
+
 class ObservedDemand(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
     posting_count: int = Field(alias="postingCount")
     employer_count: int = Field(alias="employerCount")
+    top_employers: list[EmployerDemand] | None = Field(default=None, alias="topEmployers")
+    dated_posting_count: int | None = Field(default=None, alias="datedPostingCount")
+    unknown_date_count: int | None = Field(default=None, alias="unknownDateCount")
+    earliest_posted_at: str | None = Field(default=None, alias="earliestPostedAt")
+    latest_posted_at: str | None = Field(default=None, alias="latestPostedAt")
 
 
 HiringOutlookLabel = Literal["Favourable", "Competitive", "Hard to fill", "Insufficient evidence"]
@@ -232,6 +265,7 @@ class Outcome(TypedDict):
 class Clarification(TypedDict):
     questions: list[str]
     answer: str
+    answers: NotRequired[dict[str, str]]
 
 
 class SourceAreaProgress(TypedDict):
@@ -247,6 +281,7 @@ class SourceProgress(TypedDict, total=False):
 
 
 class RetrievalState(TypedDict, total=False):
+    clarification_fields: list[dict]
     provider_calls: int
     provider_progress: dict[str, SourceProgress]
     can_broaden: bool

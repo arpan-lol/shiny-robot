@@ -58,11 +58,14 @@ body {
 }
 
 .scout-heading {
-  display: grid;
-  gap: 0.75rem;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem;
 }
 
-.scout-brand { display: grid; gap: .9rem; }
+.scout-brand { display: flex; align-items: center; gap: .8rem; min-width: 0; }
+.scout-brand h1 { font-size: clamp(1.75rem, 3vw, 2.4rem); letter-spacing: -.045em; }
 
 .scout-app-mark {
   display: block;
@@ -73,21 +76,35 @@ body {
 }
 
 .scout-history-toggle {
-  justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: .55rem;
-  min-block-size: 2.7rem;
-  padding: .45rem .7rem;
-  border: 1px solid var(--border);
-  border-radius: .7rem;
-  background: var(--surface);
+  display: grid;
+  place-items: center;
+  inline-size: 2.6rem;
+  block-size: 2.6rem;
+  padding: .45rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: inherit;
   font: inherit;
   font-weight: 620;
   cursor: pointer;
 }
-.scout-history-toggle svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.scout-history-toggle svg { width: 1.725rem; height: 1.725rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.scout-quick-actions { display: flex; align-items: center; gap: .35rem; flex: 0 0 auto; }
+.scout-settings-toggle { display: grid; place-items: center; inline-size: 2.6rem; block-size: 2.6rem; padding: .55rem; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.scout-settings-toggle svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.scout-quick-actions button:hover { background: #edf2f5; }
+.scout-settings-backdrop { position: fixed; z-index: 30; inset: 0; width: 100%; border: 0; background: rgb(15 27 39 / 38%); animation: scout-overlay-in 160ms ease-out both; }
+.scout-settings-panel { position: fixed; z-index: 31; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(27rem, calc(100vw - 2rem)); max-height: min(80svh, 38rem); overflow: auto; display: grid; gap: 1rem; padding: 1.5rem; border: 1px solid var(--border); border-radius: 1.1rem; background: var(--surface); box-shadow: 0 1rem 3rem rgb(15 27 39 / 20%); animation: scout-dialog-in 180ms ease-out both; }
+.scout-settings-panel h2 { padding-inline-end: 2.5rem; font-size: 1.35rem; }
+.scout-settings-close { position: absolute; inset: .75rem .75rem auto auto; width: 2.4rem; height: 2.4rem; border: 0; border-radius: 50%; background: #edf2f5; color: inherit; font: inherit; font-size: 1.5rem; cursor: pointer; }
+.scout-source-list { display: grid; gap: .6rem; margin: 0; padding: 0; list-style: none; }
+.scout-source-list label { display: flex; align-items: center; gap: .75rem; min-height: 2.6rem; padding: .5rem .65rem; border: 1px solid var(--border); border-radius: .65rem; font-weight: 500; }
+.scout-source-list input { width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; accent-color: var(--accent); }
+.scout-source-list small { margin-inline-start: auto; color: var(--muted); font-size: .8rem; }
+.source-unavailable { opacity: .65; }
+@keyframes scout-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes scout-dialog-in { from { opacity: 0; translate: 0 .35rem; scale: .98; } to { opacity: 1; translate: 0 0; scale: 1; } }
 .scout-history-backdrop { position: fixed; z-index: 20; inset: 0; width: 100%; border: 0; background: rgb(15 27 39 / 35%); }
 .scout-history-drawer {
   position: fixed;
@@ -142,8 +159,8 @@ body {
 .scout-intake {
   display: grid;
   align-content: start;
-  gap: clamp(1.5rem, 4vw, 3rem);
-  padding-block: clamp(2rem, 5.5vw, 5rem);
+  gap: clamp(.85rem, 2vw, 1.5rem);
+  padding-block: clamp(1.15rem, 3vh, 2.5rem);
 }
 
 .scout-map {
@@ -491,6 +508,12 @@ body {
   }
 
   .scout-intake { min-block-size: 100svh; }
+  .scout-intake form { display: grid; gap: .6rem; }
+  .scout-intake .intake-pair { gap: .6rem; }
+  .scout-intake :is(input, select) { min-block-size: 2.55rem; padding-block: .55rem; }
+  .scout-intake .intake-or { margin-block: .35rem; }
+  .scout-intake textarea { min-block-size: 4rem; }
+  .scout-intake .intake-request-submit { margin-block-start: .1rem; }
 
   .scout-map {
     position: fixed;
@@ -506,7 +529,6 @@ body {
     inset: 0 auto 0 0;
     inline-size: 1rem;
     background: linear-gradient(90deg, rgb(23 32 51 / 18%), transparent);
-    box-shadow: 0.2rem 0 0.6rem rgb(23 32 51 / 10%);
     content: "";
     pointer-events: none;
     z-index: 10;
@@ -563,6 +585,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root),
   ::view-transition-new(root) { animation: none; }
+  .scout-settings-backdrop, .scout-settings-panel { animation: none; }
 }
 
 @media (prefers-contrast: more) {
