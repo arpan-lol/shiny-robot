@@ -96,7 +96,7 @@
 .posting-card-topline { color: var(--run-muted); font-size: .68rem; }
 .posting-card-title { margin-top: 1.2rem; font-size: 1.04rem; font-weight: 670; letter-spacing: -.025em; line-height: 1.3; }
 .run-workspace button.posting-card-employer { display: flex; width: 100%; align-items: center; gap: .65rem; margin-top: auto; padding: 1rem 0 0; border: 0; background: transparent; color: inherit; text-align: left; font-size: .82rem; font-weight: 620; cursor: pointer; }
-.posting-card-employer::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.posting-queue-card button.posting-card-employer::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
 .posting-card-arrow { flex: 0 0 auto; margin-left: auto; color: var(--run-muted); }
 .posting-card-employer-copy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .posting-card-employer small { display: block; max-width: 100%; margin-top: .1rem; overflow: hidden; color: var(--run-muted); font-size: .73rem; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }

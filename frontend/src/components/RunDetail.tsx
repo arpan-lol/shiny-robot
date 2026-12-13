@@ -217,8 +217,11 @@ function renderHighlights(text: string, ranges: HighlightRange[], openFinding?: 
     if (span.start > cursor) nodes.push(text.slice(cursor, span.start));
     const hint = span.quote ? 'Cited in brief' : 'Mentioned in brief';
     const phrase = text.slice(span.start, span.end);
-    nodes.push(<a className="posting-evidence-link" key={span.start} href={`#${encodeURIComponent(span.findingId)}`} data-quote={span.quote} data-hint={hint} aria-label={`${phrase}. ${hint}`}
-      onClick={openFinding ? (event) => { event.preventDefault(); openFinding(span.findingId); } : undefined}><mark className="posting-evidence-mark">{phrase}</mark></a>);
+    const mark = <mark className="posting-evidence-mark" key={span.start}>{phrase}</mark>;
+    nodes.push(openFinding
+      ? <a className="posting-evidence-link" key={span.start} href={`#${encodeURIComponent(span.findingId)}`} data-quote={span.quote} data-hint={hint} aria-label={`${phrase}. ${hint}`}
+        onClick={(event) => { event.preventDefault(); openFinding(span.findingId); }}>{mark}</a>
+      : mark);
     cursor = span.end;
   }
   if (cursor < text.length) nodes.push(text.slice(cursor));
