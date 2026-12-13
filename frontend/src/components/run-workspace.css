@@ -167,6 +167,8 @@
 .consultant-brief-section p { color: #46536c; font-size: .88rem; line-height: 1.65; white-space: pre-line; }
 .skills-report > h2, .hiring-patterns-report > h2, .pay-report > h2 { margin-bottom: .65rem; }
 .finding-rows { display: grid; gap: .2rem; }
+.skills-report .finding-rows.is-uncited { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); column-gap: 1.25rem; }
+.skills-report .finding-rows.is-uncited .report-finding-row { min-width: 0; }
 .report-finding.report-finding-row { margin: 0; padding-block: .55rem; border-bottom: 1px solid #e7ebf2; }
 .finding-row-content { position: relative; display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .finding-row-content > h3 { min-width: 0; flex: 0 1 auto; margin: 0; font-size: .96rem; font-weight: 620; line-height: 1.35; overflow-wrap: anywhere; }

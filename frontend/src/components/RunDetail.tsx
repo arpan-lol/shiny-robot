@@ -314,7 +314,7 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
 }
 
 function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][number] }) {
-  const [showDetails, setShowDetails] = useState(false);
+  const [showDetails, setShowDetails] = useState(true);
   const distributions = [
     ['Median lower bound', group.lowerBoundDistribution],
     ['Median upper bound', group.upperBoundDistribution],
@@ -351,6 +351,39 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
   const [copyMessage, setCopyMessage] = useState('');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(analysis.markdown ?? '');
+  const skillRowsRef = useRef<HTMLDivElement>(null);
+  const previousSkillPositions = useRef(new Map<string, DOMRect>());
+  const skillTransitions = useRef(new Map<HTMLElement, Animation>());
+  const toggleReportCitations = () => {
+    const rows = skillRowsRef.current?.querySelectorAll<HTMLElement>('.report-finding') ?? [];
+    previousSkillPositions.current = new Map(Array.from(rows, (row) => [row.id, row.getBoundingClientRect()]));
+    toggleCitations();
+  };
+  useLayoutEffect(() => {
+    const rows = skillRowsRef.current;
+    if (!rows) return;
+    for (const transition of skillTransitions.current.values()) transition.cancel();
+    skillTransitions.current.clear();
+    const items = Array.from(rows.querySelectorAll<HTMLElement>('.report-finding'));
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const duration = Number.parseFloat(getComputedStyle(rows).getPropertyValue('--queue-motion-ms'));
+      for (const item of items) {
+        const previous = previousSkillPositions.current.get(item.id);
+        if (!previous) continue;
+        const current = item.getBoundingClientRect();
+        const x = previous.left - current.left;
+        const y = previous.top - current.top;
+        if (x || y) {
+          const transition = item.animate(
+            [{ transform: `translate(${x}px, ${y}px)` }, { transform: 'translate(0, 0)' }],
+            { duration, easing: 'ease-out' },
+          );
+          skillTransitions.current.set(item, transition);
+        }
+      }
+    }
+    previousSkillPositions.current.clear();
+  }, [hideCitations]);
   useEffect(() => { setDraft(analysis.markdown ?? ''); setEditing(false); }, [analysis.markdown]);
   const copyMarkdown = async () => {
     if (!analysis.markdown) return;
@@ -367,7 +400,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       <h2 id="run-report-title">Market brief</h2>
       <div className="run-report-actions">
         <label className="citation-switch">
-          <input type="checkbox" role="switch" checked={!hideCitations} onChange={toggleCitations} />
+          <input type="checkbox" role="switch" checked={!hideCitations} onChange={toggleReportCitations} />
           <span className="citation-switch-track" aria-hidden="true" />
           <span>Show citations</span>
         </label>
@@ -391,7 +424,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       ] as const).filter(([, content]) => content?.trim()).map(([heading, content]) => <section className="consultant-brief-section" key={heading}><h3>{heading}</h3><p>{content}</p></section>)}
     </section>}
     {analysis.skills.length > 0 && <section className="run-report-group skills-report"><h2>Skills in demand</h2>
-      <div className="finding-rows">{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
+      <div ref={skillRowsRef} className={`finding-rows${hideCitations ? ' is-uncited' : ''}`}>{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
     {analysis.hiringPatterns.length > 0 && <section className="run-report-group hiring-patterns-report"><h2>Hiring patterns</h2>
       <div className="finding-rows">{analysis.hiringPatterns.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('pattern', item.label)} onShowSources={onShowSources} />)}</div>
