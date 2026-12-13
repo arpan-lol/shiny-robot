@@ -46,10 +46,6 @@ export function loadMoreRun(runId: string) {
   return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/more`, { method: 'POST' });
 }
 
-export function broadenRun(runId: string) {
-  return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/broaden`, { method: 'POST' });
-}
-
 export function runEventsUrl(runId: string, after?: string) {
   const url = new URL(`/api/runs/${encodeURIComponent(runId)}/events`, window.location.origin);
   if (after) url.searchParams.set('after', after);

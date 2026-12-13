@@ -146,7 +146,20 @@ function EvidenceList({ evidence, postings, openPosting }: { evidence: { jobId: 
   )}</ul>;
 }
 
-function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; onBroaden?: () => void; broadening?: boolean; openPosting: (id: string) => void }) {
+function PayDistribution({ group, postings, openPosting }: { group: MarketAnalysis['salary']['groups'][number]; postings: RunPosting[]; openPosting: (id: string) => void }) {
+  const distributions = [
+    ['Lower-bound pay', group.lowerBoundDistribution],
+    ['Upper-bound pay', group.upperBoundDistribution],
+  ] as const;
+  return <div className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
+    <h5>{label}</h5>
+    <p>Median {group.currency} {distribution.median.toLocaleString()} / {group.period}</p>
+    <p className="report-count">Middle 50%: {group.currency} {distribution.q1.toLocaleString()}–{distribution.q3.toLocaleString()} / {group.period}</p>
+    <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} />
+  </div>)}</div>;
+}
+
+function AnalysisReport({ analysis, postings, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting: (id: string) => void }) {
   const [copyMessage, setCopyMessage] = useState('');
   const copyMarkdown = async () => {
     if (!analysis.markdown) return;
@@ -155,14 +168,14 @@ function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting
   };
   const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" key={key}>
     <h4>{item.label}</h4>
-    {(item.postingCount !== undefined || item.confidence) && <p className="report-count">{item.postingCount !== undefined ? `${item.postingCount} postings` : ''}{item.postingCount !== undefined && item.confidence ? ' · ' : ''}{item.confidence && `Confidence: ${item.confidence}`}</p>}
+    {(item.postingCount !== undefined || item.confidence) && <p className="report-count">{item.postingCount !== undefined ? `${item.postingCount} postings` : ''}{item.confidence && <span className="report-tag">{item.confidence} confidence</span>}</p>}
     <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} />
   </article>;
   return <section className="run-report" aria-labelledby="run-report-title">
     <div className="run-report-heading"><h2 id="run-report-title">Market brief</h2>{analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg></button>}</div>
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
-    <div className="run-outlook"><h3>Outlook · {analysis.hiringOutlook?.label ?? 'Insufficient evidence'}</h3><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p></div>
+    <div className="run-outlook"><h3>Hiring outlook {analysis.hiringOutlook && <span className="report-tag">{analysis.hiringOutlook.label}</span>}</h3><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} />}</div>
     {analysis.skills.length > 0 && <section className="run-report-group"><h3>Skills in demand</h3>
       {analysis.skills.map((item) => renderFinding(item, `skill-${item.label}`))}
     </section>}
@@ -170,16 +183,23 @@ function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting
       {analysis.hiringPatterns.map((item) => renderFinding(item, `pattern-${item.label}`))}
     </section>}
     {analysis.salary.status === 'insufficient' && <p className="report-note">Insufficient comparable pay evidence.</p>}
+    {analysis.salary.disclosure && <section className="run-report-group"><h3>Pay disclosure</h3>
+      <article className="report-finding"><p>{analysis.salary.disclosure.reviewedPostingCount > 0 ? <>{analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings with available text disclosed base pay{analysis.salary.disclosure.rate !== null ? ` (${new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 }).format(analysis.salary.disclosure.rate)})` : ''}.</> : 'No posting descriptions were available to assess pay disclosure.'}</p>
+        <p className="report-count">Comparable pay: {analysis.salary.disclosure.comparablePostingCount} postings</p>
+        <EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} />
+      </article>
+    </section>}
     {analysis.salary.status === 'comparable' && analysis.salary.groups.length > 0 && <section className="run-report-group"><h3>Reported compensation</h3>
       {analysis.salary.groups.map((group, index) => <article className="report-finding" key={`${group.currency}-${group.period}-${index}`}>
         <h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4>
-        <p className="report-count">Reported by {group.postingCount} postings</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} />
+        <p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} />
+        <PayDistribution group={group} postings={postings} openPosting={openPosting} />
       </article>)}
     </section>}
     {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
     {analysis.recommendations && <section className="run-report-group"><h3>Recommendations</h3>
       {analysis.recommendations.titles.map((item, index) => renderFinding(item, `title-${index}-${item.label}`))}
-      {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" key={`pay-band-${index}`}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence ? ` · Confidence: ${group.confidence}` : ''}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} /></article>)}
+      {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" key={`pay-band-${index}`}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} /><PayDistribution group={group} postings={postings} openPosting={openPosting} /></article>)}
       {analysis.recommendations.topSkills.map((item, index) => renderFinding(item, `top-skill-${index}-${item.label}`))}
     </section>}
     {analysis.runNotes && <section className="run-report-group"><h3>Run notes</h3><p className="report-count">{analysis.runNotes.postingCount} postings reviewed{analysis.runNotes.morePagesAvailable ? ' · more results available' : ''}</p>
@@ -187,11 +207,10 @@ function AnalysisReport({ analysis, postings, onBroaden, broadening, openPosting
       {analysis.runNotes.clarifications.map((item, index) => <p key={`clarification-${index}`}>You clarified: {item.answer}</p>)}
       {analysis.runNotes.assumptions.length > 0 && <ul>{analysis.runNotes.assumptions.map((item, index) => <li key={`assumption-${index}`}>{item}</li>)}</ul>}
     </section>}
-    {analysis.broaderKeywords && onBroaden && <button className="broaden-action" type="button" disabled={broadening} onClick={onBroaden}>{broadening ? 'Broadening search…' : 'Broaden search'}</button>}
   </section>;
 }
 
-export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening = false, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string) => Promise<void> | void; onMore?: () => void; onBroaden?: () => void; broadening?: boolean; moreBusy?: boolean; replaying?: boolean }) {
+export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string) => Promise<void> | void; onMore?: () => void; moreBusy?: boolean; replaying?: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [gridOpen, setGridOpen] = useState(false);
   const [answer, setAnswer] = useState('');
@@ -303,7 +322,7 @@ export default function RunDetail({ run, onAnswer, onMore, onBroaden, broadening
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
-    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} onBroaden={onBroaden} broadening={broadening} openPosting={setSelectedId} />}
+    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={setSelectedId} />}
     <PostingDialog postings={visiblePostings} selectedId={selectedId} grid={gridOpen} evidence={postingEvidence} onReadMore={(id) => { setGridOpen(false); setSelectedId(id); }} onClose={() => { setSelectedId(null); setGridOpen(false); }} />
   </main>;
 }

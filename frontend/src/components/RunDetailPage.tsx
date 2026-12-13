@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import RunDetail, { type RunDetailData, type RunPosting } from './RunDetail';
-import { answerRun, broadenRun, getRun, loadMoreRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
+import { answerRun, getRun, loadMoreRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
 
 function pathRunId() {
   if (typeof window === 'undefined') return '';
@@ -43,7 +43,6 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
   const runId = suppliedRunId || pathRunId();
   const [run, setRun] = useState<RunDetailData | null>(null);
   const [loadingError, setLoadingError] = useState('');
-  const [broadening, setBroadening] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
   const [replaying, setReplaying] = useState(true);
   const lastEventId = useRef('');
@@ -155,21 +154,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     } finally { setMoreBusy(false); }
   }
 
-  async function broaden() {
-    if (!runId || broadening) return;
-    setBroadening(true);
-    setRun((current) => current ? { ...current, error: undefined } : current);
-    try {
-      const created = await broadenRun(runId);
-      if (!created.id) throw new Error('The scout did not return the broader run ID.');
-      window.location.assign(`/runs/${encodeURIComponent(created.id)}`);
-    } catch (error) {
-      setRun((current) => current ? { ...current, error: error instanceof Error ? error.message : 'The broader search could not be started. Try again.' } : current);
-      setBroadening(false);
-    }
-  }
-
   if (loadingError) return <StreamErrorPage message={loadingError} />;
   if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
-  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} onBroaden={broaden} broadening={broadening} moreBusy={moreBusy} replaying={replaying} />;
+  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} moreBusy={moreBusy} replaying={replaying} />;
 }

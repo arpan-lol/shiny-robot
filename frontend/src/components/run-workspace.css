@@ -118,6 +118,12 @@
 .report-finding { margin-block: .9rem; }
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
+.report-tag { display: inline-block; margin-inline-start: .45rem; padding: .12rem .45rem; border: 1px solid #d8deea; border-radius: 999px; color: #394866; font-size: .72rem; font-weight: 650; line-height: 1.35; vertical-align: .05em; }
+.pay-distributions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .9rem; margin-block: .9rem; }
+.pay-distribution { padding: .8rem .9rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); }
+.pay-distribution h5 { margin: 0; font-size: .86rem; font-weight: 650; }
+.pay-distribution p { margin-block: .35rem 0; font-size: .82rem; }
+.pay-distribution .report-evidence { margin-top: .65rem; }
 .report-evidence { display: flex; flex-wrap: wrap; gap: .45rem; margin: .6rem 0; padding: 0; list-style: none; }
 .source-citation { display: inline-flex; max-width: min(100%, 14rem); align-items: center; gap: .4rem; margin-top: .45rem; padding: .2rem .5rem .2rem .25rem; overflow: hidden; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c !important; font-size: .73rem !important; font-weight: 580; cursor: pointer; }
 .source-citation img, .source-citation-fallback { display: grid; width: 1.05rem; height: 1.05rem; flex: 0 0 auto; place-items: center; border-radius: 50%; object-fit: contain; background: #f1f4fa; color: #46536c; font-size: .52rem; font-weight: 700; }

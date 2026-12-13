@@ -38,10 +38,16 @@ export interface AnalysisFinding {
 export interface SalaryGroup {
   currency: string; period: string; postingCount: number; minimum: number; maximum: number; evidence: AnalysisEvidence[];
   confidence?: EvidenceConfidence;
+  lowerBoundDistribution?: { median: number; q1: number; q3: number } | null;
+  upperBoundDistribution?: { median: number; q1: number; q3: number } | null;
+}
+export interface PayDisclosure {
+  reviewedPostingCount: number; disclosedPostingCount: number; comparablePostingCount: number;
+  rate: number | null; evidence: AnalysisEvidence[];
 }
 export interface MarketAnalysis {
   postingCount: number; brief: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
-  salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[] };
+  salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[]; disclosure?: PayDisclosure | null };
   recommendations?: {
     titles: (AnalysisFinding & { postingCount: number })[];
     payBands: SalaryGroup[];
@@ -59,8 +65,9 @@ export interface MarketAnalysis {
   hiringOutlook?: {
     label: 'Favourable' | 'Competitive' | 'Hard to fill' | 'Insufficient evidence';
     reason: string;
+    evidence?: AnalysisEvidence[];
   };
-  hiringDifficulty?: { status: 'insufficient'; message: string }; markdown?: string; broaderKeywords?: string;
+  hiringDifficulty?: { status: 'assessed' | 'insufficient'; message: string }; markdown?: string; broaderKeywords?: string;
 }
 
 type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable' | 'analysed' | 'analysis_failed';
