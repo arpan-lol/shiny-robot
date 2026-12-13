@@ -35,6 +35,8 @@ alone cannot, so use the earlier evidence counts for the same search.
 Set more_evidence_reason only when more_pages_available is true and another
 page of the same query could realistically resolve a specific evidence gap.
 Never use absent pay or unknown candidate supply alone to justify more search.
+When partial_description is true, read the supplied section of the posting.
+Use only claims supported by that section and leave both next-search fields null.
 When batch_covers_sample is true and there are postings, provide an outlook.
 Otherwise set outlook to null because this batch does not cover the sample.
 """ + OUTLOOK_RULES

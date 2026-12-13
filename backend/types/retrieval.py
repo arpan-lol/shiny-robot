@@ -153,7 +153,7 @@ class SalaryBrief(BaseModel):
 
 
 class HiringDifficulty(BaseModel):
-    status: Literal["assessed", "insufficient"] = "insufficient"
+    status: Literal["assessed", "insufficient", "unavailable"] = "insufficient"
     message: NonBlank
 
 

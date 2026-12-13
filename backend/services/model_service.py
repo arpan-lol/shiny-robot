@@ -4,11 +4,19 @@ import os
 from urllib.parse import urlsplit
 
 from httpx2 import AsyncClient, Request, Response
+from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient
 from pydantic import SecretStr
 
 from backend.services.trace_service import trace_event, trace_is_active
+
+
+def without_transport_retries(model: BaseChatModel) -> BaseChatModel:
+    if not isinstance(model, ChatOpenAI) or model.root_async_client is None:
+        return model
+    client = model.root_async_client.with_options(max_retries=0)
+    return model.model_copy(update={"root_async_client": client, "async_client": client.chat.completions})
 
 
 async def _trace_azure_request(request: Request) -> None:

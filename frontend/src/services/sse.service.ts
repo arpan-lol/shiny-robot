@@ -67,7 +67,7 @@ export interface MarketAnalysis {
     reason: string;
     evidence?: AnalysisEvidence[];
   };
-  hiringDifficulty?: { status: 'assessed' | 'insufficient'; message: string }; markdown?: string; broaderKeywords?: string;
+  hiringDifficulty?: { status: 'assessed' | 'insufficient' | 'unavailable'; message: string }; markdown?: string; broaderKeywords?: string;
 }
 
 type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable' | 'analysed' | 'analysis_failed';

@@ -10,6 +10,7 @@ from urllib.parse import quote as url_quote
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
+from openai import APIConnectionError
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
 
 from backend.config import (
@@ -18,6 +19,7 @@ from backend.config import (
     MIN_CORROBORATING_EMPLOYERS,
     MIN_REPEATED_EVIDENCE_POSTINGS,
 )
+from backend.services.model_service import without_transport_retries
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.trace_service import trace_event
@@ -48,6 +50,9 @@ class AnalysisError(Exception):
     """An analysis failure with a message safe to display."""
 
 
+MAX_OUTLOOK_RETRIES = 2
+
+
 class PayObservation(JobEvidence):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -67,6 +72,7 @@ class Extraction(BaseModel):
     search_keywords: NonBlank | None = None
     outlook: HiringOutlook | None = None
     batch_has_postings: bool = True
+    failed_posting_ids: list[str] = Field(default_factory=list)
 
 
 class EvidenceArguments(BaseModel):
@@ -182,7 +188,10 @@ def _findings(
     return sorted(result, key=lambda finding: (-len(finding.evidence), finding.label.casefold()))
 
 
-def _salary(pay: list[PayObservation], disclosures: list[JobEvidence], jobs: dict[str, dict]) -> SalaryBrief:
+def _salary(
+    pay: list[PayObservation], disclosures: list[JobEvidence], jobs: dict[str, dict],
+    *, failed_posting_ids: set[str] | None = None,
+) -> SalaryBrief:
     observations: dict[tuple[str, PayPeriod], dict[str, list[PayObservation]]] = defaultdict(lambda: defaultdict(list))
     disclosed = {
         item.job_id: item for item in disclosures
@@ -215,7 +224,11 @@ def _salary(pay: list[PayObservation], disclosures: list[JobEvidence], jobs: dic
             upperBoundDistribution=_distribution(item.maximum for item in comparable),
         ))
     # Count ads with text the model could assess, including disclosures stated in a title.
-    reviewed = len(disclosed.keys() | {job_id for job_id, job in jobs.items() if job.get("description")})
+    unreviewed = failed_posting_ids or set()
+    reviewed = len(disclosed.keys() | {
+        job_id for job_id, job in jobs.items()
+        if job.get("description") and job_id not in unreviewed
+    })
     return SalaryBrief(
         status="comparable" if groups else "insufficient",
         groups=groups,
@@ -317,13 +330,36 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
     )
 
 
-async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> list[Extraction]:
+def _split_description(description: str) -> tuple[str, str] | None:
+    if len(description) < 2:
+        return None
+    midpoint = len(description) // 2
+    for separator in (r"\n\s*\n", r"\n", r"\s"):
+        boundary = min(
+            (match.end() for match in re.finditer(separator, description) if match.end() < len(description)),
+            key=lambda index: abs(index - midpoint),
+            default=None,
+        )
+        if boundary is not None:
+            midpoint = boundary
+            break
+    return description[:midpoint], description[midpoint:]
+
+
+async def _extract(
+    model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
+) -> list[Extraction]:
     batch = {f"j{index}": job for index, job in enumerate(jobs)}
     postings = [
         {"jobId": ref, **{key: job[key] for key in ("title", "location", "description", "cohorts") if key in job}}
         for ref, job in batch.items()
     ]
-    payload = {**context, "batch_covers_sample": len(jobs) == context["retrieved_posting_count"], "postings": postings}
+    payload = {
+        **context,
+        "batch_covers_sample": not partial_description and len(jobs) == context["retrieved_posting_count"],
+        "partial_description": partial_description,
+        "postings": postings,
+    }
     messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     await trace_event("analysis.input", payload)
     try:
@@ -345,10 +381,16 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
                 if call["name"] != record_evidence.name:
                     raise ValueError("Unexpected analysis tool")
                 await trace_event("tool.call", call)
-                result = _verify_extraction(ExtractionArguments.model_validate(call["args"]), batch)
+                args = ExtractionArguments.model_validate(call["args"])
+                result = _verify_extraction(args, batch)
                 result.search_keywords = context["keywords"]
                 if not payload["batch_covers_sample"]:
                     result.outlook = None
+                elif args.outlook is not None and result.outlook is None:
+                    await trace_event("outlook.rejected", {"reason": "No usable reason or source citation"})
+                if partial_description:
+                    result.broader_keywords = None
+                    result.more_evidence_reason = None
             except (AttributeError, KeyError, ValidationError, ValueError) as error:
                 await trace_event("analysis.error", error)
                 raise AnalysisError("The model did not return usable posting evidence.") from error
@@ -358,12 +400,35 @@ async def _extract(model: BaseChatModel, jobs: list[dict], context: dict) -> lis
     if not jobs:
         raise AnalysisError("The configured model could not assess whether to broaden the empty search.")
     if len(jobs) == 1:
-        raise AnalysisError("One posting exceeds the configured model's analysis capacity.")
+        job = jobs[0]
+        sections = _split_description(job.get("description") or "")
+        if sections is None:
+            raise AnalysisError("The model could not process this posting.")
+        results = []
+        for description in sections:
+            results.extend(await _extract_available(
+                model, [{**job, "description": description}], context, partial_description=True,
+            ))
+        return results
     midpoint = len(jobs) // 2
     return [
-        *await _extract(model, jobs[:midpoint], context),
-        *await _extract(model, jobs[midpoint:], context),
+        *await _extract_available(model, jobs[:midpoint], context),
+        *await _extract_available(model, jobs[midpoint:], context),
     ]
+
+
+async def _extract_available(
+    model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
+) -> list[Extraction]:
+    try:
+        return await _extract(model, jobs, context, partial_description=partial_description)
+    except AnalysisError as error:
+        failed = [job["id"] for job in jobs]
+        await trace_event("analysis.incomplete", {"postingIds": failed, "error": error})
+        return [Extraction(
+            skills=[], hiring_patterns=[], pay=[], batch_has_postings=False,
+            failed_posting_ids=failed, search_keywords=context["keywords"],
+        )]
 
 
 async def _assess_outlook(
@@ -397,21 +462,36 @@ async def _assess_outlook(
         "signals": signals,
     }
     await trace_event("outlook.input", payload)
-    try:
-        decision = await model.bind_tools(
-            [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
-        ).ainvoke([("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))])
-        (call,) = decision.tool_calls
-        if call["name"] != record_hiring_outlook.name:
-            raise ValueError("Unexpected hiring outlook tool")
-        args = OutlookArguments.model_validate(call["args"])
-        args.evidence = [item for item in args.evidence if (item.jobId, item.quote) in supplied]
-        outlook = _verified_outlook(args, jobs)
+    model = without_transport_retries(model)
+    messages = [("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
+    for attempt in range(1, MAX_OUTLOOK_RETRIES + 2):
+        try:
+            decision = await model.bind_tools(
+                [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
+            ).ainvoke(messages)
+        except Exception as error:
+            await trace_event("outlook.error", {"attempt": attempt, "error": error})
+            status = getattr(error, "status_code", 0) or 0
+            if getattr(error, "code", None) in {"insufficient_quota", "billing_hard_limit_reached"}:
+                break
+            if not (isinstance(error, APIConnectionError) or status in {408, 409, 429} or status >= 500):
+                break
+            continue
+        try:
+            (call,) = decision.tool_calls
+            if call["name"] != record_hiring_outlook.name:
+                raise ValueError("Unexpected hiring outlook tool")
+            args = OutlookArguments.model_validate(call["args"])
+            args.evidence = [item for item in args.evidence if (item.jobId, item.quote) in supplied]
+            outlook = _verified_outlook(args, jobs)
+            if outlook is None:
+                raise ValueError("Hiring outlook lacked a usable reason or source citation")
+        except (AttributeError, KeyError, ValidationError, ValueError) as error:
+            await trace_event("outlook.error", {"attempt": attempt, "error": error})
+            continue
         await trace_event("outlook.result", outlook)
         return outlook
-    except Exception as error:
-        await trace_event("outlook.error", error)
-        return None
+    raise AnalysisError("The hiring outlook could not be assessed.")
 
 
 def _markdown_text(value: str) -> str:
@@ -645,20 +725,22 @@ async def analyse_postings(
     }
     new_extractions = []
     for offset in range(0, len(postings), ANALYSIS_BATCH_SIZE):
-        new_extractions.extend(await _extract(model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context))
+        new_extractions.extend(await _extract_available(model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context))
     last_assessed_keywords = previous[-1].search_keywords if previous else None
     if not jobs and context["can_broaden"] and last_assessed_keywords != context["keywords"]:
-        new_extractions.extend(await _extract(model, [], context))
+        new_extractions.extend(await _extract_available(model, [], context))
     extractions = [*previous, *new_extractions]
 
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, literal_label=True)
     patterns = _findings([finding for result in extractions for finding in result.hiring_patterns], jobs)
+    failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids}
     salary = _salary(
         [item for result in extractions for item in result.pay],
         [item for result in extractions for item in result.pay_disclosures],
         jobs,
+        failed_posting_ids=failed_posting_ids,
     )
     latest = new_extractions or previous
     tried = {" ".join(term.casefold().split()) for term in context["tried_keywords"]}
@@ -671,14 +753,23 @@ async def analyse_postings(
     if not context["can_broaden"]:
         suggestion = None
     notes = _run_notes(state)
+    if failed_posting_ids:
+        notes.assumptions.append(
+            f"Analysis could not read all the text for {_postings(len(failed_posting_ids))}. Findings use the material that could be read."
+        )
     role = state.get("request", {}).get("role") or notes.keywords
     employer_names = _employer_names(jobs.values())
     posting_batches = [item for item in extractions if item.batch_has_postings]
     outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
     needs_more_search = bool(suggestion or (gap and context["more_pages_available"]))
-    if len(posting_batches) > 1 and not needs_more_search:
-        outlook = await _assess_outlook(model, context, skills, patterns, salary, jobs)
-    if outlook is None:
+    outlook_failed = bool(failed_posting_ids and outlook is None)
+    if posting_batches and outlook is None and not needs_more_search:
+        try:
+            outlook = await _assess_outlook(model, context, skills, patterns, salary, jobs)
+            outlook_failed = outlook is None and outlook_failed
+        except AnalysisError:
+            outlook_failed = True
+    if outlook is None and not outlook_failed:
         outlook = HiringOutlook(
             label="Insufficient evidence",
             reason="The retrieved postings did not support a directional hiring outlook.",
@@ -696,6 +787,8 @@ async def analyse_postings(
         hiringDifficulty=HiringDifficulty(
             status="insufficient" if outlook.label == "Insufficient evidence" else "assessed",
             message=f"{outlook.label}. {outlook.reason}",
+        ) if outlook is not None else HiringDifficulty(
+            status="unavailable", message="Hiring outlook could not be assessed. Other findings are available.",
         ),
         broaderKeywords=suggestion,
         moreEvidenceReason=gap if context["more_pages_available"] else None,
