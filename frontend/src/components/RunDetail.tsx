@@ -172,7 +172,6 @@ function postingHighlights(analysis?: MarketAnalysis | null): PostingHighlights 
   if (analysis.salary.disclosure) addEvidence(analysis.salary.disclosure.evidence, findingId('disclosure', 0));
   if (analysis.hiringOutlook?.evidence) addEvidence(analysis.hiringOutlook.evidence, findingId('outlook', 0));
   analysis.recommendations?.titles.forEach((item, index) => addEvidence(item.evidence, findingId('title', index)));
-  analysis.recommendations?.payBands.forEach((group, index) => addEvidence(group.evidence, findingId('pay-band', index)));
 
   const terms = [...skillFindings.keys()].sort((left, right) => right.length - left.length)
     .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -383,9 +382,9 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {analysis.hiringPatterns.length > 0 && <section className="run-report-group hiring-patterns-report"><h2>Hiring patterns</h2>
       <div className="finding-rows">{analysis.hiringPatterns.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('pattern', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
-    {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || (analysis.recommendations?.payBands.length ?? 0) > 0 || analysis.salary.status === 'insufficient') && <section className="run-report-group pay-report"><h2>Pay</h2>
+    {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient') && <section className="run-report-group pay-report"><h2>Pay</h2>
       {analysis.consultantBrief?.compensation?.trim() && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
-      {analysis.salary.status === 'insufficient' && analysis.salary.groups.length === 0 && <p className="report-note">Insufficient comparable pay evidence.</p>}
+      {!analysis.consultantBrief?.compensation?.trim() && analysis.salary.status === 'insufficient' && <p className="report-note">Insufficient comparable pay evidence.</p>}
       {analysis.salary.disclosure && <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} /></div>}
       {analysis.salary.groups.length > 0 && <div className="pay-evidence-group"><h3>Reported compensation</h3>
       {analysis.salary.groups.map((group, index) => <article className="report-finding" id={findingId('pay', index)} tabIndex={-1} key={findingId('pay', index)}>
@@ -394,7 +393,6 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
         <PayDistribution group={group} />
       </article>)}
       </div>}
-      {(analysis.recommendations?.payBands.length ?? 0) > 0 && <div className="pay-recommendations"><h3>Recommended pay</h3>{analysis.recommendations!.payBands.map((group, index) => <article className="report-finding recommended-pay" id={findingId('pay-band', index)} tabIndex={-1} key={findingId('pay-band', index)}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Based on {group.postingCount} postings</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay-band', index)} /></article>)}</div>}
     </section>}
     {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
     {analysis.recommendations && <section className="run-report-group"><h3>Recommendations</h3>
