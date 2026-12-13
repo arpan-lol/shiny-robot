@@ -59,9 +59,7 @@ body {
 
 .scout-heading {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: .75rem;
+  align-items: center;
 }
 
 .scout-brand { display: flex; align-items: center; gap: .8rem; min-width: 0; }
@@ -74,6 +72,8 @@ body {
   object-fit: contain;
   opacity: 0.68;
 }
+
+.scout-heading h1 { min-width: 0; font-size: clamp(1.75rem, 3vw, 2.4rem); letter-spacing: -.045em; }
 
 .scout-history-toggle {
   display: grid;
@@ -90,9 +90,9 @@ body {
   cursor: pointer;
 }
 .scout-history-toggle svg { width: 1.725rem; height: 1.725rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-.scout-quick-actions { display: flex; align-items: center; gap: .35rem; flex: 0 0 auto; }
-.scout-settings-toggle { display: grid; place-items: center; inline-size: 2.6rem; block-size: 2.6rem; padding: .55rem; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
-.scout-settings-toggle svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.scout-quick-actions { display: flex; align-items: center; justify-content: space-between; inline-size: auto; margin-inline: calc(-1 * var(--gutter)); padding-inline: clamp(1.25rem, 2vw, var(--gutter)); }
+.scout-settings-toggle { display: grid; place-items: center; inline-size: 2.6rem; block-size: 2.6rem; padding: .45rem; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.scout-settings-toggle svg { width: 1.725rem; height: 1.725rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .scout-quick-actions button:hover { background: #edf2f5; }
 .scout-settings-backdrop { position: fixed; z-index: 30; inset: 0; width: 100%; border: 0; background: rgb(15 27 39 / 38%); animation: scout-overlay-in 160ms ease-out both; }
 .scout-settings-panel { position: fixed; z-index: 31; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(27rem, calc(100vw - 2rem)); max-height: min(80svh, 38rem); overflow: auto; display: grid; gap: 1rem; padding: 1.5rem; border: 1px solid var(--border); border-radius: 1.1rem; background: var(--surface); box-shadow: 0 1rem 3rem rgb(15 27 39 / 20%); animation: scout-dialog-in 180ms ease-out both; }
@@ -158,9 +158,16 @@ body {
 
 .scout-intake {
   display: grid;
-  align-content: start;
+  grid-template-rows: auto minmax(min-content, 1fr);
   gap: clamp(.85rem, 2vw, 1.5rem);
   padding-block: clamp(1.15rem, 3vh, 2.5rem);
+}
+
+.scout-intake-content {
+  display: grid;
+  gap: clamp(.85rem, 2vw, 1.5rem);
+  align-self: center;
+  inline-size: 100%;
 }
 
 .scout-map {

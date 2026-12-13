@@ -140,51 +140,53 @@ export default function ScoutApp() {
   return (
     <main className="scout">
       <section className="scout-intake" aria-labelledby="intake-heading">
-        <header className="scout-heading">
-          <div className="scout-brand"><img className="scout-app-mark" src="/tent-solid-full.svg" alt="" aria-hidden="true" /><h1 id="intake-heading">Talent Market Scout</h1></div>
-          <nav className="scout-quick-actions" aria-label="Scout options">
+        <nav className="scout-quick-actions" aria-label="Scout options">
           <button ref={historyToggle} className="scout-history-toggle" type="button" aria-expanded={historyOpen} aria-haspopup="dialog" aria-controls="scout-history" onClick={() => setHistoryOpen((open) => !open)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span className="visually-hidden">Your runs</span>
           </button>
           <button ref={settingsToggle} className="scout-settings-toggle" type="button" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)} aria-label="Search settings">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/><path d="m19.2 13.8 1.1.9-1.5 2.6-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.9l-1.4.5L8 14.7l1.1-.9a7.4 7.4 0 0 1 0-1.8L8 11.1l1.5-2.6 1.4.5a7.8 7.8 0 0 1 1.5-.9l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.5.9l1.4-.5 1.5 2.6-1.1.9a7.4 7.4 0 0 1 0 1.8Z" transform="translate(-1 -1)"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 1.3)"><path d="M10.3 2.8h3.4l.5 2.1c.6.2 1.2.5 1.7 1l2-.7 1.7 2.9-1.5 1.6v2l1.5 1.6-1.7 2.9-2-.7c-.5.4-1.1.8-1.7 1l-.5 2.1h-3.4l-.5-2.1a7 7 0 0 1-1.7-1l-2 .7-1.7-2.9L6 11.7v-2L4.4 8.1l1.7-2.9 2 .7c.5-.4 1.1-.8 1.7-1l.5-2.1Z"/><circle cx="12" cy="10.7" r="2.6"/></g></svg>
           </button>
-          </nav>
-        </header>
-        <form onSubmit={start} aria-busy={active}>
-          <fieldset className="intake-fields" disabled={!ready || active}>
-            <legend className="visually-hidden">Search criteria</legend>
-            <fieldset className="intake-pair" aria-label="Role details">
-              <label>Role<input name="role" /></label>
-              <label>Seniority<input name="seniority" /></label>
+        </nav>
+        <div className="scout-intake-content">
+          <header className="scout-heading">
+            <div className="scout-brand"><img className="scout-app-mark" src="/tent-solid-full.svg" alt="" aria-hidden="true" /><h1 id="intake-heading">Talent Market Scout</h1></div>
+          </header>
+          <form onSubmit={start} aria-busy={active}>
+            <fieldset className="intake-fields" disabled={!ready || active}>
+              <legend className="visually-hidden">Search criteria</legend>
+              <fieldset className="intake-pair" aria-label="Role details">
+                <label>Role<input name="role" /></label>
+                <label>Seniority<input name="seniority" /></label>
+              </fieldset>
+              <LocationSearch
+                query={locationQuery}
+                onQueryChange={setLocationQuery}
+                selectedLocations={selectedLocations}
+                onSelectionChange={setSelectedLocations}
+                disabled={!ready || active}
+              />
+              <fieldset className="intake-pair" aria-label="Search preferences">
+                <label>Work arrangement<select name="workArrangement" defaultValue="">
+                  <option value="">Any arrangement</option>
+                  <option value="on-site">On-site</option>
+                  <option value="hybrid">Hybrid</option>
+                  <option value="remote">Remote</option>
+                </select></label>
+                <label>Currency<input name="currency" defaultValue="INR" /></label>
+              </fieldset>
             </fieldset>
-            <LocationSearch
-              query={locationQuery}
-              onQueryChange={setLocationQuery}
-              selectedLocations={selectedLocations}
-              onSelectionChange={setSelectedLocations}
-              disabled={!ready || active}
-            />
-            <fieldset className="intake-pair" aria-label="Search preferences">
-              <label>Work arrangement<select name="workArrangement" defaultValue="">
-                <option value="">Any arrangement</option>
-                <option value="on-site">On-site</option>
-                <option value="hybrid">Hybrid</option>
-                <option value="remote">Remote</option>
-              </select></label>
-              <label>Currency<input name="currency" defaultValue="INR" /></label>
-            </fieldset>
-          </fieldset>
-          <p className="intake-or">or singleton prompt</p>
-          <label className="intake-request">Hiring request<textarea name="request" disabled={!ready || active} /></label>
-          <button type="submit" className="scout-primary intake-request-submit" disabled={!ready || active}>
-            {active && <span className="analysis-loader" aria-hidden="true" />}
-            {active ? 'Starting analysis…' : 'Start analysis'}
-          </button>
-          <span className="visually-hidden" role="status">{active ? 'Starting analysis…' : ''}</span>
-          {error && <p className="search-error" role="alert">{error}</p>}
-        </form>
-        <noscript>Enable JavaScript to start a market search.</noscript>
+            <p className="intake-or">or singleton prompt</p>
+            <label className="intake-request">Hiring request<textarea name="request" disabled={!ready || active} /></label>
+            <button type="submit" className="scout-primary intake-request-submit" disabled={!ready || active}>
+              {active && <span className="analysis-loader" aria-hidden="true" />}
+              {active ? 'Starting analysis…' : 'Start analysis'}
+            </button>
+            <span className="visually-hidden" role="status">{active ? 'Starting analysis…' : ''}</span>
+            {error && <p className="search-error" role="alert">{error}</p>}
+          </form>
+          <noscript>Enable JavaScript to start a market search.</noscript>
+        </div>
       </section>
 
       {settingsOpen && <>
