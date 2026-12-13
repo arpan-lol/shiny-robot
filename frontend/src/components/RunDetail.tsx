@@ -328,6 +328,12 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   const highlights = postingHighlights(run.status === 'completed' ? run.analysis : null);
   const clarification = run.questions;
   const clarificationReady = clarification?.fields?.length ? clarification.fields.every(({ id }) => Boolean(answers[id]?.trim())) : Boolean(answer.trim());
+  const progressLabel = ({
+    planning: 'Planning your search',
+    searching: 'Searching for matching roles',
+    analysing: 'Reviewing job postings',
+    summarizing: 'Writing the brief',
+  } as Partial<Record<RunActivity['phase'], string>>)[run.status];
   useEffect(() => {
     const dialog = clarificationDialog.current;
     if (!dialog) return;
@@ -369,7 +375,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
     <div className="run-detail-grid">
       <section className="run-brief" aria-labelledby="run-title">
         <h1 id="run-title">{run.title}</h1>
-        {run.status === 'planning' && <p className="run-planning-status" role="status"><span className="analysis-loader" aria-hidden="true" />Planning your search</p>}
+        {progressLabel && <p className="run-progress-status" role="status"><span className="analysis-loader" aria-hidden="true" />{progressLabel}</p>}
         {clarification && <button className="broaden-action" type="button" onClick={() => clarificationDialog.current?.showModal()}>Answer questions</button>}
         <p className="run-brief-summary">{run.description}</p>
         {run.analysis?.observedDemand && <section className="demand-summary" aria-label="Observed job demand"><p className="demand-totals"><strong>{run.analysis.observedDemand.postingCount}</strong> postings <span>·</span> <strong>{run.analysis.observedDemand.employerCount}</strong> employers</p>

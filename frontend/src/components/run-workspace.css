@@ -53,8 +53,8 @@
 .run-brief h1 { max-width: none; font-size: var(--run-title-size); font-weight: 680; letter-spacing: -.055em; line-height: 1.02; text-wrap: balance; }
 .run-brief-summary { max-width: 68ch; margin-top: 1.4rem !important; color: #46536c; font-size: clamp(1rem, 1.35vw, 1.125rem); line-height: 1.7; text-wrap: pretty; }
 .demand-badge { display: inline-flex; margin-top: .75rem !important; padding: .3rem .55rem; border: 1px solid #d9dfeb; border-radius: .45rem; color: #46536c; font-size: .8rem; font-weight: 620; }
-.run-planning-status { display: flex; align-items: center; gap: .55rem; margin-top: .8rem !important; color: var(--run-muted); font-size: .86rem; }
-.run-planning-status .analysis-loader { inline-size: 1rem; block-size: 1rem; flex: 0 0 auto; border: 2px solid color-mix(in srgb, currentColor 32%, transparent); border-block-start-color: currentColor; border-radius: 50%; animation: analysis-spin var(--interaction-time, 900ms) linear infinite; }
+.run-progress-status { display: flex; align-items: center; gap: .55rem; margin-top: .8rem !important; color: var(--run-muted); font-size: .86rem; }
+.run-progress-status .analysis-loader { inline-size: 1rem; block-size: 1rem; flex: 0 0 auto; border: 2px solid color-mix(in srgb, currentColor 32%, transparent); border-block-start-color: currentColor; border-radius: 50%; animation: analysis-spin var(--interaction-time, 900ms) linear infinite; }
 .demand-summary { display: grid; gap: .35rem; max-width: 34rem; margin-top: .85rem; color: #46536c; font-size: .82rem; }
 .demand-totals strong { color: var(--run-ink); font-weight: 680; }
 .demand-dates { color: var(--run-muted); }
