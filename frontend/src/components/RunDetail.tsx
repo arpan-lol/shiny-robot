@@ -66,26 +66,55 @@ function SkillBadge({ skill }: { skill: RunSkill }) {
   </li>;
 }
 
-type PostingHighlights = { quotes: Map<string, Set<string>>; skills: RegExp | null };
-type HighlightRange = { start: number; end: number };
+type Evidence = { jobId: string; quote: string };
+type OpenPosting = (id: string, quote?: string, findingId?: string) => void;
+type Highlight = { findingId: string; quote?: string };
+type PostingHighlights = {
+  quotes: Map<string, Highlight[]>;
+  skills: RegExp | null;
+  skillFindings: Map<string, string>;
+};
+type HighlightRange = Highlight & { start: number; end: number };
 
-function PostingDialog({ postings, selectedId, grid, highlights, onClose }: { postings: RunPosting[]; selectedId: string | null; grid: boolean; highlights: PostingHighlights; onClose: () => void }) {
+function findingId(kind: string, value: string | number) {
+  return `brief-${kind}-${encodeURIComponent(value)}`;
+}
+
+function PostingDialog({ postings, selectedId, selectedQuote, selectedFinding, grid, highlights, onClose, onOpenPosting }: { postings: RunPosting[]; selectedId: string | null; selectedQuote?: string; selectedFinding?: string; grid: boolean; highlights: PostingHighlights; onClose: () => void; onOpenPosting: (id: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
     if ((selectedId || grid) && dialog.current) {
       const wasClosed = !dialog.current.open;
       if (wasClosed) dialog.current.showModal();
-      dialog.current.querySelector('.posting-dialog-body')?.scrollTo(0, 0);
+      const passage = Array.from(dialog.current.querySelectorAll<HTMLElement>('[data-quote]'))
+        .find((mark) => mark.dataset.quote === selectedQuote);
+      if (passage) {
+        passage.focus({ preventScroll: true });
+        passage.scrollIntoView({ block: 'center' });
+      } else if (selectedId && !grid) {
+        dialog.current.querySelector<HTMLButtonElement>('.posting-dialog-header .icon-button')?.focus({ preventScroll: true });
+      } else {
+        dialog.current.querySelector('.posting-dialog-body')?.scrollTo(0, 0);
+      }
       if (wasClosed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const duration = Number.parseFloat(getComputedStyle(dialog.current).getPropertyValue('--queue-motion-ms'));
         dialog.current.animate([{ opacity: 0, scale: '.985' }, { opacity: 1, scale: '1' }], { duration, easing: 'ease-out' });
       }
     }
     else if (dialog.current?.open) dialog.current.close();
-  }, [selectedId, grid]);
+  }, [selectedId, selectedQuote, selectedFinding, grid]);
 
   useEffect(() => () => { if (dialog.current?.open) dialog.current.close(); }, []);
+
+  function openFinding(id: string) {
+    dialog.current?.close();
+    requestAnimationFrame(() => {
+      const finding = document.getElementById(id);
+      finding?.focus({ preventScroll: true });
+      finding?.scrollIntoView({ block: 'start' });
+    });
+  }
 
   return <dialog ref={dialog} className={`posting-dialog${grid ? ' is-grid' : ' is-single'}`} aria-labelledby={grid ? 'posting-dialog-title' : undefined} aria-label={grid ? undefined : 'Job posting'} onClose={onClose} onClick={(event) => {
     if (event.target === dialog.current) dialog.current?.close();
@@ -97,12 +126,19 @@ function PostingDialog({ postings, selectedId, grid, highlights, onClose }: { po
       </button>
     </header>
     <div className="posting-dialog-body">
-      <div className="posting-dialog-grid">{postings.filter((posting) => grid || posting.id === selectedId).map((posting) => {
+      <div className="posting-dialog-grid">{grid ? postings.map((posting) => {
+        return <button className="posting-dialog-compact" type="button" key={posting.id} onClick={() => onOpenPosting(posting.id)} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}>
+          <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
+          <span className="posting-card-title">{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights, selectedQuote, selectedFinding))}</span>
+          <PostingPreview posting={posting} highlights={highlights} />
+          <span className="posting-card-employer"><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small>{posting.location}</small></span></span>
+        </button>;
+      }) : postings.filter((posting) => posting.id === selectedId).map((posting) => {
         const href = safeHref(posting.url);
         return <article className="posting-dialog-card" key={posting.id} id={`source-${posting.id}`} tabIndex={-1}>
-          <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
+          <header className="posting-dialog-card-head"><EmployerMark posting={posting} /><div><h3>{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights, selectedQuote, selectedFinding), openFinding)}</h3><p>{[posting.employer, posting.location].filter(Boolean).join(' · ')}</p></div></header>
           <div className="posting-dialog-card-copy">{posting.description
-            ? <p>{renderHighlights(posting.description, highlightRanges(posting.description, posting.id, highlights))}</p>
+            ? <p>{renderHighlights(posting.description, highlightRanges(posting.description, posting.id, highlights, selectedQuote, selectedFinding), openFinding)}</p>
             : <p className="posting-content-missing">Posting text is unavailable.{href && ' The original posting may have more details.'}</p>}</div>
           <footer className="posting-dialog-card-foot"><span>{posting.source ?? posting.employer}{posting.publishedAt ? ` · ${new Date(posting.publishedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : ''}</span>{href && <a className="scout-secondary view-posting" href={href} target="_blank" rel="noreferrer">View <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h9v9M16 4 8 12M14 11v5H4V6h5" /></svg></a>}</footer>
         </article>;
@@ -112,73 +148,96 @@ function PostingDialog({ postings, selectedId, grid, highlights, onClose }: { po
 }
 
 function postingHighlights(analysis?: MarketAnalysis | null): PostingHighlights {
-  const quotes = new Map<string, Set<string>>();
-  if (!analysis) return { quotes, skills: null };
+  const quotes = new Map<string, Highlight[]>();
+  const skillFindings = new Map<string, string>();
+  if (!analysis) return { quotes, skills: null, skillFindings };
 
-  const sources = [
-    ...analysis.hiringPatterns,
-    ...analysis.salary.groups,
-    ...(analysis.recommendations?.titles ?? []),
-    ...(analysis.recommendations?.payBands ?? []),
-  ];
-  for (const source of sources) {
-    for (const { jobId, quote } of source.evidence) {
+  function addEvidence(evidence: Evidence[], id: string) {
+    for (const { jobId, quote } of evidence) {
       if (!quote.trim()) continue;
-      if (!quotes.has(jobId)) quotes.set(jobId, new Set());
-      quotes.get(jobId)?.add(quote);
+      const entries = quotes.get(jobId) ?? [];
+      entries.push({ quote, findingId: id });
+      quotes.set(jobId, entries);
     }
   }
+  function addSkill(item: { label: string; evidence: Evidence[] }, id: string) {
+    const label = item.label.trim().toLowerCase();
+    if (label && !skillFindings.has(label)) skillFindings.set(label, id);
+    addEvidence(item.evidence, id);
+  }
 
-  const labels = new Set([...analysis.skills, ...(analysis.recommendations?.topSkills ?? [])]
-    .map(({ label }) => label.trim()).filter(Boolean));
-  const terms = [...labels].sort((left, right) => right.length - left.length)
+  analysis.skills.forEach((item) => addSkill(item, findingId('skill', item.label)));
+  analysis.hiringPatterns.forEach((item) => addEvidence(item.evidence, findingId('pattern', item.label)));
+  analysis.salary.groups.forEach((group, index) => addEvidence(group.evidence, findingId('pay', index)));
+  if (analysis.salary.disclosure) addEvidence(analysis.salary.disclosure.evidence, findingId('disclosure', 0));
+  if (analysis.hiringOutlook?.evidence) addEvidence(analysis.hiringOutlook.evidence, findingId('outlook', 0));
+  analysis.recommendations?.titles.forEach((item, index) => addEvidence(item.evidence, findingId('title', index)));
+  analysis.recommendations?.payBands.forEach((group, index) => addEvidence(group.evidence, findingId('pay-band', index)));
+  analysis.recommendations?.topSkills.forEach((item, index) => addSkill(item, findingId('top-skill', index)));
+
+  const terms = [...skillFindings.keys()].sort((left, right) => right.length - left.length)
     .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const skills = terms.length
     ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${terms.join('|')})(?![\\p{L}\\p{N}_])`, 'giu')
     : null;
-  return { quotes, skills };
+  return { quotes, skills, skillFindings };
 }
 
-function highlightRanges(text: string, jobId: string, highlights: PostingHighlights): HighlightRange[] {
+function highlightRanges(text: string, jobId: string, highlights: PostingHighlights, selectedQuote?: string, selectedFinding?: string): HighlightRange[] {
   const ranges: HighlightRange[] = [];
-  for (const quote of highlights.quotes.get(jobId) ?? []) {
+  for (const highlight of highlights.quotes.get(jobId) ?? []) {
+    const quote = highlight.quote;
+    if (!quote) continue;
     for (let start = text.indexOf(quote); start >= 0; start = text.indexOf(quote, start + quote.length)) {
-      ranges.push({ start, end: start + quote.length });
+      ranges.push({ ...highlight, start, end: start + quote.length });
     }
   }
+  const priority = (range: HighlightRange) => {
+    if (!range.quote) return 0;
+    return range.quote === selectedQuote && range.findingId === selectedFinding ? 2 : 1;
+  };
   if (highlights.skills) {
     for (const match of text.matchAll(highlights.skills)) {
-      ranges.push({ start: match.index, end: match.index + match[0].length });
+      const finding = highlights.skillFindings.get(match[0].toLowerCase());
+      if (finding) ranges.push({ findingId: finding, start: match.index, end: match.index + match[0].length });
     }
   }
-  const merged: HighlightRange[] = [];
-  for (const range of ranges.sort((left, right) => left.start - right.start)) {
-    const last = merged.at(-1);
-    if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
-    else merged.push(range);
+  const visible: HighlightRange[] = [];
+  for (const range of ranges.sort((left, right) => priority(right) - priority(left) || left.start - right.start || right.end - left.end)) {
+    if (!visible.some((item) => item.start < range.end && range.start < item.end)) visible.push(range);
   }
-  return merged;
+  return visible.sort((left, right) => left.start - right.start);
 }
 
-function renderHighlights(text: string, ranges: HighlightRange[]) {
+function renderHighlights(text: string, ranges: HighlightRange[], openFinding?: (id: string) => void) {
   if (!ranges.length) return text;
   const nodes: React.ReactNode[] = [];
   let cursor = 0;
   for (const span of ranges) {
     if (span.start > cursor) nodes.push(text.slice(cursor, span.start));
-    nodes.push(<mark className="posting-evidence-mark" key={span.start}>{text.slice(span.start, span.end)}</mark>);
+    const hint = span.quote ? 'Cited in brief' : 'Mentioned in brief';
+    const phrase = text.slice(span.start, span.end);
+    nodes.push(<a className="posting-evidence-link" key={span.start} href={`#${encodeURIComponent(span.findingId)}`} data-quote={span.quote} data-hint={hint} aria-label={`${phrase}. ${hint}`}
+      onClick={openFinding ? (event) => { event.preventDefault(); openFinding(span.findingId); } : undefined}><mark className="posting-evidence-mark">{phrase}</mark></a>);
     cursor = span.end;
   }
   if (cursor < text.length) nodes.push(text.slice(cursor));
   return nodes;
 }
 
+const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+
 function PostingPreview({ posting, highlights }: { posting: RunPosting; highlights: PostingHighlights }) {
   if (!posting.description) return null;
-  const firstMatch = highlightRanges(posting.description, posting.id, highlights)[0];
-  if (!firstMatch) return null;
-  const end = posting.description.indexOf('\n', firstMatch.end);
-  const text = posting.description.slice(firstMatch.start, end === -1 ? undefined : end);
+  const original = posting.description;
+  const leading = original.match(/^(?:[ \t]*\r?\n)+/)?.[0].length ?? 0;
+  const description = original.slice(leading);
+  const match = highlightRanges(description, posting.id, highlights)[0];
+  const segments = sentences.segment(description);
+  const first = segments.containing(match?.start ?? 0);
+  const last = match ? segments.containing(match.end - 1) : first;
+  const text = first && last ? description.slice(first.index, last.index + last.segment.length).trim() : '';
+  if (!text) return null;
   return <span className="posting-card-preview">{renderHighlights(text, highlightRanges(text, posting.id, highlights))}</span>;
 }
 
@@ -190,16 +249,17 @@ function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () =
   </button>;
 }
 
-function EvidenceList({ evidence, postings, openPosting }: { evidence: { jobId: string; quote: string }[]; postings: RunPosting[]; openPosting: (id: string) => void }) {
+function EvidenceList({ evidence, postings, openPosting, target }: { evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string }) {
+  if (!openPosting) return null;
   const sources = new Set(evidence.map(({ jobId }) => jobId));
   const matched = postings.filter(({ id }) => sources.has(id));
   if (!matched.length) return null;
   return <ul className="report-evidence">{matched.map((posting) =>
-    <li key={posting.id}><SourceCitation posting={posting} onOpen={() => openPosting(posting.id)} /></li>
+    <li key={posting.id}><SourceCitation posting={posting} onOpen={() => openPosting(posting.id, evidence.find(({ jobId }) => jobId === posting.id)?.quote, target)} /></li>
   )}</ul>;
 }
 
-function PayDistribution({ group, postings, openPosting }: { group: MarketAnalysis['salary']['groups'][number]; postings: RunPosting[]; openPosting: (id: string) => void }) {
+function PayDistribution({ group, postings, openPosting, target }: { group: MarketAnalysis['salary']['groups'][number]; postings: RunPosting[]; openPosting?: OpenPosting; target: string }) {
   const distributions = [
     ['Lower-bound pay', group.lowerBoundDistribution],
     ['Upper-bound pay', group.upperBoundDistribution],
@@ -208,62 +268,89 @@ function PayDistribution({ group, postings, openPosting }: { group: MarketAnalys
     <h5>{label}</h5>
     <p>Median {group.currency} {distribution.median.toLocaleString()} / {group.period}</p>
     <p className="report-count">Middle 50%: {group.currency} {distribution.q1.toLocaleString()}–{distribution.q3.toLocaleString()} / {group.period}</p>
-    <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} />
+    <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={target} />
   </div>)}</div>;
 }
 
-function AnalysisReport({ analysis, postings, openPosting }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting: (id: string) => void }) {
+function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void }) {
   const [copyMessage, setCopyMessage] = useState('');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(analysis.markdown ?? '');
   useEffect(() => { setDraft(analysis.markdown ?? ''); setEditing(false); }, [analysis.markdown]);
   const copyMarkdown = async () => {
-    if (!draft) return;
+    if (!analysis.markdown) return;
     try { await navigator.clipboard.writeText(draft); setCopyMessage('Copied Markdown'); }
     catch { setCopyMessage('Could not copy Markdown'); }
   };
-  const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" key={key}>
+  const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" id={key} tabIndex={-1} key={key}>
     <h4>{item.label}</h4>
     {(item.postingCount !== undefined || item.confidence) && <p className="report-count">{item.postingCount !== undefined ? `${item.postingCount} postings` : ''}{item.confidence && <span className="report-tag">{item.confidence} confidence</span>}</p>}
-    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} />
+    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={key} />
   </article>;
   return <section className="run-report" aria-labelledby="run-report-title">
-    <div className="run-report-heading"><h2 id="run-report-title">Market brief</h2>{analysis.markdown && <><button className="secondary-action" type="button" onClick={() => setEditing((value) => !value)}>{editing ? 'Done editing' : 'Edit brief'}</button><button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg></button></>}</div>
+    <div className="run-report-heading">
+      <h2 id="run-report-title">Market brief</h2>
+      <div className="run-report-actions">
+        <label className="citation-switch">
+          <input type="checkbox" role="switch" checked={!hideCitations} onChange={toggleCitations} />
+          <span className="citation-switch-track" aria-hidden="true" />
+          <span>Show citations</span>
+        </label>
+        {analysis.markdown && <button type="button" className="scout-secondary" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>{editing ? 'Done editing' : 'Edit brief'}</button>}
+        {analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg>
+        </button>}
+      </div>
+    </div>
     {editing && <label className="brief-editor-label">Brief Markdown<textarea className="brief-editor" value={draft} onChange={(event) => setDraft(event.target.value)} /></label>}
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
-    <div className="run-outlook"><h3>Hiring outlook {analysis.hiringOutlook && <span className="report-tag">{analysis.hiringOutlook.label}</span>}</h3><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} />}</div>
-    {analysis.skills.length > 0 && <section className="run-report-group"><h3>Skills in demand</h3>
-      {analysis.skills.map((item) => renderFinding(item, `skill-${item.label}`))}
+    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <div className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1}><div className="outlook-heading"><h2>Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} />}</div>; })()}
+    {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
+      {([
+        ['Market read', analysis.consultantBrief.marketRead],
+        ['Role positioning', analysis.consultantBrief.rolePositioning],
+        ['Requirements', analysis.consultantBrief.requirements],
+        ['Compensation', analysis.consultantBrief.compensation],
+        ['Publication plan', analysis.consultantBrief.publicationPlan],
+        ['Client decisions', analysis.consultantBrief.clientDecisions],
+      ] as const).filter(([, content]) => content?.trim()).map(([heading, content]) => <section className="consultant-brief-section" key={heading}><h3>{heading}</h3><p>{content}</p></section>)}
+    </section>}
+    {analysis.skills.length > 0 && <section className="run-report-group skills-report"><h2>Skills in demand</h2>
+      <div className="skills-confidence-grid">{(['High', 'Medium', 'Low', 'Unrated'] as const).map((confidence) => {
+        const group = analysis.skills.filter((item) => (item.confidence ?? 'Unrated') === confidence);
+        return group.length ? <section className={`skills-confidence-group confidence-${confidence.toLowerCase()}`} key={confidence} aria-label={`${confidence} confidence skills`}><h3>{confidence}</h3><ul>{group.map((item) => <li key={item.label}><article className="report-finding" id={findingId('skill', item.label)} tabIndex={-1}><h4>{item.label}</h4>{item.postingCount !== undefined && <p className="report-count">{item.postingCount} postings</p>}<EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} /></article></li>)}</ul></section> : null;
+      })}</div>
     </section>}
     {analysis.hiringPatterns.length > 0 && <section className="run-report-group"><h3>Hiring patterns</h3>
-      {analysis.hiringPatterns.map((item) => renderFinding(item, `pattern-${item.label}`))}
+      {analysis.hiringPatterns.map((item) => renderFinding(item, findingId('pattern', item.label)))}
     </section>}
     {analysis.salary.status === 'insufficient' && <p className="report-note">Insufficient comparable pay evidence.</p>}
     {analysis.salary.disclosure && <section className="run-report-group"><h3>Pay disclosure</h3>
-      <article className="report-finding"><p>{analysis.salary.disclosure.reviewedPostingCount > 0 ? <>{analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings with available text disclosed base pay{analysis.salary.disclosure.rate !== null ? ` (${new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 }).format(analysis.salary.disclosure.rate)})` : ''}.</> : 'No posting descriptions were available to assess pay disclosure.'}</p>
+      <article className="report-finding" id={findingId('disclosure', 0)} tabIndex={-1}><p>{analysis.salary.disclosure.reviewedPostingCount > 0 ? <>{analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings with available text disclosed base pay{analysis.salary.disclosure.rate !== null ? ` (${new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 }).format(analysis.salary.disclosure.rate)})` : ''}.</> : 'No posting descriptions were available to assess pay disclosure.'}</p>
         <p className="report-count">Comparable pay: {analysis.salary.disclosure.comparablePostingCount} postings</p>
-        <EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} />
+        <EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} />
       </article>
     </section>}
     {analysis.salary.status === 'comparable' && analysis.salary.groups.length > 0 && <section className="run-report-group"><h3>Reported compensation</h3>
-      {analysis.salary.groups.map((group, index) => <article className="report-finding" key={`${group.currency}-${group.period}-${index}`}>
+      {analysis.salary.groups.map((group, index) => <article className="report-finding" id={findingId('pay', index)} tabIndex={-1} key={findingId('pay', index)}>
         <h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4>
-        <p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} />
-        <PayDistribution group={group} postings={postings} openPosting={openPosting} />
+        <p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} />
+        <PayDistribution group={group} postings={postings} openPosting={openPosting} target={findingId('pay', index)} />
       </article>)}
     </section>}
     {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
     {analysis.recommendations && <section className="run-report-group"><h3>Recommendations</h3>
-      {analysis.recommendations.titles.map((item, index) => renderFinding(item, `title-${index}-${item.label}`))}
-      {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" key={`pay-band-${index}`}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} /><PayDistribution group={group} postings={postings} openPosting={openPosting} /></article>)}
-      {analysis.recommendations.topSkills.map((item, index) => renderFinding(item, `top-skill-${index}-${item.label}`))}
+      {analysis.recommendations.titles.map((item, index) => renderFinding(item, findingId('title', index)))}
+      {analysis.recommendations.payBands.map((group, index) => <article className="report-finding" id={findingId('pay-band', index)} tabIndex={-1} key={findingId('pay-band', index)}><h4>{group.currency} {group.minimum.toLocaleString()}–{group.maximum.toLocaleString()} / {group.period}</h4><p className="report-count">Reported by {group.postingCount} postings{group.confidence && <span className="report-tag">{group.confidence} confidence</span>}</p><EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay-band', index)} /><PayDistribution group={group} postings={postings} openPosting={openPosting} target={findingId('pay-band', index)} /></article>)}
+      {analysis.recommendations.topSkills.map((item, index) => renderFinding(item, findingId('top-skill', index)))}
     </section>}
   </section>;
 }
 
 export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; onMore?: () => void; moreBusy?: boolean; replaying?: boolean }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ id: string; quote?: string; findingId?: string } | null>(null);
+  const [hideCitations, setHideCitations] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
   const [answer, setAnswer] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -310,13 +397,14 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   useEffect(() => () => { if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current); }, []);
 
   const visiblePostings = run.postings.filter(({ id }) => visibleIds.has(id));
-  const cardWidth = 384;
-  const overflowWidth = 90;
-  const fitCount = queueWidth ? Math.max(1, Math.floor((queueWidth + 12) / (cardWidth + 12))) : 1;
-  const shownCount = visiblePostings.length > fitCount ? Math.max(1, Math.floor((queueWidth - overflowWidth) / (cardWidth + 12))) : visiblePostings.length;
+  const cardWidth = 288;
+  const gap = 12;
+  const columns = queueWidth ? Math.max(1, Math.floor((queueWidth + gap) / (cardWidth + gap))) : 1;
+  const capacity = columns * 2;
+  const shownCount = visiblePostings.length > capacity ? capacity - 1 : visiblePostings.length;
   const queuePostings = visiblePostings.slice(0, shownCount);
   const overflowCount = visiblePostings.length - queuePostings.length;
-  const highlights = postingHighlights(run.status === 'completed' ? run.analysis : null);
+  const highlights = postingHighlights(!hideCitations && run.status === 'completed' ? run.analysis : null);
   const clarification = run.questions;
   const clarificationReady = clarification?.fields?.length ? clarification.fields.every(({ id }) => Boolean(answers[id]?.trim())) : Boolean(answer.trim());
   const progressLabel = ({
@@ -360,7 +448,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
 
   return <main className="run-workspace">
     <header className="run-topline">
-      <a className="run-back-link" href="/#runs"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>All runs</a>
+      <a className="run-back-link" href="/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>Home</a>
     </header>
 
     <div className="run-detail-grid">
@@ -384,19 +472,19 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
 
     <section className="run-postings" aria-labelledby="run-postings-title">
       <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2></div></div>
-      {run.postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings">
-        {queuePostings.map((posting) => <button className="posting-queue-card" type="button" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id} onClick={() => setSelectedId(posting.id)} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}>
+      {run.postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {queuePostings.map((posting) => <article className="posting-queue-card" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id}>
           <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
           <span className="posting-card-title">{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</span>
           <PostingPreview posting={posting} highlights={highlights} />
-          <span className="posting-card-employer"><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></span>
-        </button>)}
-        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelectedId(null); setGridOpen(true); }} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
+          <button type="button" className="posting-card-employer" onClick={() => setSelected({ id: posting.id })} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></button>
+        </article>)}
+        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
       {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
-    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={setSelectedId} />}
-    <PostingDialog postings={gridOpen ? visiblePostings : run.postings} selectedId={selectedId} grid={gridOpen} highlights={highlights} onClose={() => { setSelectedId(null); setGridOpen(false); }} />
+    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} />}
+    <PostingDialog postings={run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id }); }} />
   </main>;
 }

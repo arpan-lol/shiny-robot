@@ -31,6 +31,26 @@ function toPosting(job: RunStreamEvent & { type: 'job' }): RunPosting {
   };
 }
 
+function mergeSkills(existing: RunDetailData['skills'], incoming: RunDetailData['skills']) {
+  const merged = new Map(existing.map((skill) => [skill.key, skill]));
+  for (const skill of incoming) {
+    const previous = merged.get(skill.key);
+    merged.set(skill.key, previous ? { ...previous, ...skill, jobId: previous.jobId, postingCount: Math.max(previous.postingCount, skill.postingCount) } : skill);
+  }
+  return [...merged.values()];
+}
+
+function analysisSkills(data: RunStreamEvent['data']): RunDetailData['skills'] {
+  const analysis = data as NonNullable<RunDetailData['analysis']>;
+  const findings = [...analysis.skills, ...(analysis.recommendations?.topSkills ?? [])];
+  return findings.map((item) => ({
+    key: item.label.trim().toLocaleLowerCase().split(/\s+/).join(' '),
+    label: item.label,
+    postingCount: item.postingCount ?? new Set(item.evidence.map(({ jobId }) => jobId)).size,
+    jobId: item.evidence[0]?.jobId ?? `analysis:${item.label}`,
+  }));
+}
+
 function messageData(event: Event) {
   return JSON.parse((event as MessageEvent<string>).data) as unknown;
 }
@@ -103,26 +123,13 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
       });
       listen('skill', (data) => {
         const skill = data as RunDetailData['skills'][number];
-        update((current) => {
-          const index = current.skills.findIndex(({ key }) => key === skill.key);
-          if (index < 0) return { ...current, skills: [...current.skills, skill] };
-          const existing = current.skills[index];
-          const next = [...current.skills];
-          next[index] = { ...skill, jobId: existing.jobId };
-          return { ...current, skills: next };
-        });
+        update((current) => ({ ...current, skills: mergeSkills(current.skills, [skill]) }));
       });
       listen('skills', (data) => update((current) => {
         const incoming = (data as { skills: RunDetailData['skills'] }).skills;
-        const byKey = new Map(incoming.map((skill) => [skill.key, skill]));
-        const skills = current.skills.flatMap(({ key }) => {
-          const skill = byKey.get(key);
-          byKey.delete(key);
-          return skill ? [skill] : [];
-        });
-        return { ...current, skills: [...skills, ...byKey.values()] };
+        return { ...current, skills: mergeSkills(current.skills, incoming) };
       }));
-      listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'] })));
+      listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'], skills: mergeSkills(current.skills, analysisSkills(data)) })));
       listen('questions', (data) => {
         const payload = data as { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
         update((current) => ({ ...current, questions: Array.isArray(payload) ? { questions: payload } : payload }));

@@ -68,6 +68,14 @@ export interface MarketAnalysis {
     reason: string;
     evidence?: AnalysisEvidence[];
   };
+  consultantBrief?: {
+    marketRead: string;
+    rolePositioning: string;
+    requirements: string;
+    compensation: string;
+    publicationPlan: string;
+    clientDecisions: string;
+  };
   hiringDifficulty?: { status: 'assessed' | 'insufficient' | 'unavailable'; message: string }; markdown?: string; broaderKeywords?: string;
 }
 
