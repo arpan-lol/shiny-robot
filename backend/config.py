@@ -15,7 +15,6 @@ def _positive_env(name: str, default: int) -> int:
     return value
 
 
-POSTING_TARGET = _positive_env("SCOUT_POSTING_TARGET", 20)
 SERPAPI_CALL_BUDGET = _positive_env("SERPAPI_CALL_BUDGET", 5)
 JOOBLE_CALL_BUDGET = _positive_env("JOOBLE_CALL_BUDGET", 5)
 APIFY_CALL_BUDGET = _positive_env("APIFY_CALL_BUDGET", 5)

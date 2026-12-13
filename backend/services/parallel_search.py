@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from time import perf_counter
 
-from backend.config import POSTING_TARGET
 from backend.public_errors import SOURCE_FAILED, SOURCE_UNAVAILABLE
 from backend.services.job_source import JobPage, JobSource, JobSourceUnavailable
 from backend.services.trace_service import trace_event
@@ -193,6 +192,6 @@ def round_robin_rows(
 
 def has_search_capacity(
     providers: list[SearchProvider], cohorts: list[Cohort], progress: dict[str, SourceProgress],
-    posting_count: int, *, broaden: bool = False,
+    *, broaden: bool = False,
 ) -> bool:
-    return posting_count < POSTING_TARGET and any(plan_requests(providers, cohorts, progress, broaden=broaden).values())
+    return any(plan_requests(providers, cohorts, progress, broaden=broaden).values())

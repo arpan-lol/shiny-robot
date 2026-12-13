@@ -494,8 +494,9 @@ async def _extract(
                     result.outlook = None
                 elif args.outlook is not None and result.outlook is None:
                     await trace_event("outlook.rejected", {"reason": "No usable reason or source citation"})
-                if partial_description:
+                if partial_description or not payload["can_broaden"]:
                     result.broader_keywords = None
+                if partial_description or not payload["more_pages_available"]:
                     result.more_evidence_reason = None
             except (AttributeError, KeyError, ValidationError, ValueError) as error:
                 await trace_event("analysis.error", error)
@@ -519,8 +520,14 @@ async def _extract(
             ))
         return results
     midpoint = len(jobs) // 2
+    left_context = {
+        **context,
+        "already_fetched_waiting_after_batch": context.get("already_fetched_waiting_after_batch", 0) + len(jobs) - midpoint,
+        "more_pages_available": False,
+        "can_broaden": False,
+    }
     return [
-        *await _extract_available(model, jobs[:midpoint], context, on_skills=on_skills),
+        *await _extract_available(model, jobs[:midpoint], left_context, on_skills=on_skills),
         *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills),
     ]
 
@@ -1051,10 +1058,27 @@ async def analyse_postings(
         },
     }
     new_extractions = []
+    reviewed_postings = len(analysed_ids)
     for offset in range(0, len(postings), ANALYSIS_BATCH_SIZE):
-        new_extractions.extend(await _extract_available(
-            model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context, on_skills=on_skills,
-        ))
+        batch = postings[offset:offset + ANALYSIS_BATCH_SIZE]
+        remaining = len(postings) - offset - len(batch)
+        earlier = [*previous, *new_extractions]
+        batch_context = {
+            **context,
+            "already_fetched_waiting_after_batch": remaining,
+            "more_pages_available": context["more_pages_available"] and remaining == 0,
+            "can_broaden": context["can_broaden"] and remaining == 0,
+            "previous_evidence": {
+                "postings": reviewed_postings,
+                "skill_findings": sum(len(item.skills) for item in earlier),
+                "hiring_pattern_findings": sum(len(item.hiring_patterns) for item in earlier),
+                "pay_observations": sum(len(item.pay) for item in earlier),
+            },
+        }
+        results = await _extract_available(model, batch, batch_context, on_skills=on_skills)
+        new_extractions.extend(results)
+        unavailable = {job_id for result in results for job_id in result.failed_posting_ids}
+        reviewed_postings += sum(job["id"] not in unavailable for job in batch)
     last_assessed_keywords = previous[-1].search_keywords if previous else None
     if not jobs and context["can_broaden"] and last_assessed_keywords != context["keywords"]:
         new_extractions.extend(await _extract_available(model, [], context))

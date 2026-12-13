@@ -26,6 +26,9 @@ that contain no amount. Return [] when there are no additional disclosures.
 Do not infer candidate supply, time to hire or market-wide rates from postings.
 For the next search action, set either broader_keywords or more_evidence_reason,
 or set both to null if more retrieval would not improve the brief.
+already_fetched_waiting_after_batch counts postings that are already in hand.
+When that number is positive, leave both next-search fields null. The service
+will analyse those postings in its next batches without another provider request.
 Set broader_keywords only when can_broaden is true and the available postings
 give thin evidence that a less restrictive, closely related role search could
 improve. Change the role keywords and keep the same locations, seniority and

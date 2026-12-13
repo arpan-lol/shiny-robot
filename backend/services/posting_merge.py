@@ -35,12 +35,10 @@ class PostingMerge:
         self._analysed = set(analysed)
         self._index = {key: job_id for job_id, job in jobs.items() for key in _keys(job)}
 
-    def add(self, row: dict, market: str, provider: str, *, allow_new: bool = True) -> dict | None:
+    def add(self, row: dict, market: str, provider: str) -> dict | None:
         keys = _keys(row)
         canonical_id = next((self._index[key] for key in keys if key in self._index), row["id"])
         original = self.jobs.get(canonical_id, {})
-        if not original and not allow_new:
-            return None
         merged = {**row, **original}
         merged["id"] = canonical_id
         merged["sourceIds"] = list(dict.fromkeys([*original.get("sourceIds", []), row["id"]]))

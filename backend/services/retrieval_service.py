@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from backend import public_errors
 from backend.config import (
     MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS,
-    POSTING_TARGET, SERPAPI_CALL_BUDGET,
+    SERPAPI_CALL_BUDGET,
 )
 from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.employer_feeds import country_code
@@ -167,20 +167,18 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
                     errors.append(f"{provider.name} · {cohort['label']}: some records could not be read.")
         for provider, market, job in round_robin_rows(providers, results, cohorts, merge.jobs):
             row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
-            if update := merge.add(row, market, provider, allow_new=len(merge.jobs) < POSTING_TARGET):
+            if update := merge.add(row, market, provider):
                 updates[update["id"]] = update
         for payload in updates.values():
             writer(payload)
 
         posting_count = len(merge.jobs)
-        has_more = has_search_capacity(providers, active_cohorts, progress, posting_count)
+        has_more = has_search_capacity(providers, active_cohorts, progress)
         can_broaden = len(tried_keywords) <= MAX_SEARCH_BROADENINGS and has_search_capacity(
-            providers, active_cohorts, progress, posting_count, broaden=True,
+            providers, active_cohorts, progress, broaden=True,
         )
         stop = None
-        if posting_count >= POSTING_TARGET:
-            stop = f"Reached the target of {POSTING_TARGET} distinct postings."
-        elif not has_more and not can_broaden:
+        if not has_more and not can_broaden:
             stop = "There are no further eligible pages or search requests."
         if posting_count:
             status = "retrieved"
