@@ -46,9 +46,15 @@ export interface PayDisclosure {
   reviewedPostingCount: number; disclosedPostingCount: number; comparablePostingCount: number;
   rate: number | null; evidence: AnalysisEvidence[];
 }
+export interface ReportDimensions {
+  workArrangements: Array<{ label: string; postingCount: number; evidence: AnalysisEvidence[] }>;
+  qualifications: Array<{ label: string; requiredPostingCount: number; preferredPostingCount: number; requiredEvidence: AnalysisEvidence[]; preferredEvidence: AnalysisEvidence[] }>;
+}
 export interface MarketAnalysis {
   postingCount: number; brief: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
   salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[]; disclosure?: PayDisclosure | null };
+  reviewedPostingCount?: number;
+  reportDimensions?: ReportDimensions;
   recommendations?: {
     titles: (AnalysisFinding & { postingCount: number })[];
     payBands: SalaryGroup[];

@@ -238,6 +238,23 @@ class ConsultantBrief(BaseModel):
     client_decisions: str = Field(alias="clientDecisions")
 
 
+class QualificationComparison(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    label: NonBlank
+    required_posting_count: int = Field(alias="requiredPostingCount")
+    preferred_posting_count: int = Field(alias="preferredPostingCount")
+    required_evidence: list[JobEvidence] = Field(alias="requiredEvidence")
+    preferred_evidence: list[JobEvidence] = Field(alias="preferredEvidence")
+
+
+class ReportDimensions(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    work_arrangements: list[ReportFinding] = Field(alias="workArrangements")
+    qualifications: list[QualificationComparison]
+
+
 class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -247,6 +264,7 @@ class AnalysisBrief(BaseModel):
     consultant_brief: ConsultantBrief | None = Field(default=None, alias="consultantBrief")
     skills: list[ReportFinding]
     hiring_patterns: list[ReportFinding] = Field(alias="hiringPatterns")
+    report_dimensions: ReportDimensions | None = Field(default=None, alias="reportDimensions")
     salary: SalaryBrief
     recommendations: Recommendations | None = None
     run_notes: RunNotes | None = Field(default=None, alias="runNotes")

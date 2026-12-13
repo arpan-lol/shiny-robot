@@ -161,6 +161,13 @@
 .outlook-hard-to-fill .outlook-badge { border-color: #e5aaa3; background: #ffe2de; color: #9e3027; }
 .outlook-insufficient .outlook-badge { border-color: #cbd3df; background: #eef1f5; color: #4c596d; }
 .run-outlook p { max-width: 82ch; margin-top: .5rem; color: #46536c; font-size: .9rem; line-height: 1.65; }
+.outlook-pattern-chart { max-width: 48rem; margin-top: 1rem; }
+.outlook-pattern-chart h3 { margin-bottom: .45rem; font-size: .84rem; font-weight: 650; }
+.outlook-pattern-chart ul { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+.outlook-pattern-chart li { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(5rem, 1.3fr) auto; align-items: center; gap: .7rem; font-size: .8rem; }
+.outlook-pattern-chart li strong { font-size: .75rem; font-weight: 620; font-variant-numeric: tabular-nums; }
+.outlook-pattern-bar { display: block; height: .45rem; overflow: hidden; border-radius: 999px; background: #e9edf5; }
+.outlook-pattern-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--run-blue); }
 .consultant-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; margin-top: 1rem; }
 .consultant-brief-section { padding: 1rem 1.1rem; border: 1px solid var(--run-line); border-radius: .7rem; background: var(--run-paper); }
 .consultant-brief-section h3 { margin-bottom: .35rem; font-size: .84rem; font-weight: 720; letter-spacing: .01em; }
@@ -180,13 +187,17 @@
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
 .report-tag { display: inline-block; margin-inline-start: .45rem; padding: .12rem .45rem; border: 1px solid #d8deea; border-radius: 999px; color: #394866; font-size: .72rem; font-weight: 650; line-height: 1.35; vertical-align: .05em; }
-.pay-distributions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .9rem; margin-block: .9rem; }
+.pay-distributions { max-width: 48rem; margin-block: .9rem; }
+.pay-interval-chart { min-width: 0; align-self: start; padding: .75rem; border: 1px solid var(--run-line); border-radius: .65rem; background: #fff; }
+.pay-interval-row { display: grid; grid-template-columns: minmax(6.5rem, .75fr) minmax(5rem, 1fr) minmax(7rem, 1fr); align-items: center; gap: .55rem; margin-block: .35rem; }
+.pay-interval-label { color: #46536c; font-size: .78rem; }
+.pay-interval-track { position: relative; height: .65rem; border-radius: 999px; background: #edf0f5; }
+.pay-interval-range { position: absolute; inset-block: .12rem; min-width: 1px; border-radius: 999px; background: #9bb1ee; }
+.pay-interval-median { position: absolute; top: 50%; width: .65rem; height: .65rem; border: 2px solid #fff; border-radius: 50%; background: var(--run-blue); box-shadow: 0 0 0 1px var(--run-blue); transform: translate(-50%, -50%); }
+.pay-interval-values { color: #46536c; font-size: .72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pay-typical { display: grid; justify-items: start; gap: .15rem; margin-block: .75rem .35rem; }
 .pay-typical strong { font-size: .9rem; font-weight: 650; }
 .pay-typical span { font-size: clamp(1.25rem, 3vw, 1.8rem); font-weight: 680; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
-.pay-distribution dt { color: var(--run-muted); font-size: .82rem; }
-.pay-distribution dd { margin: .2rem 0 0; font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.pay-distribution dd.report-count { font-size: .78rem; font-weight: 400; }
 .pay-detail-toggle { margin-top: .45rem; padding: 0; border: 0; background: transparent; color: var(--run-blue); font: inherit; font-size: .76rem; font-weight: 620; cursor: pointer; }
 .report-evidence { position: relative; display: flex; width: 100%; min-width: 0; flex-wrap: nowrap; align-items: center; gap: .45rem; margin: .6rem 0; padding: 0; overflow: hidden; list-style: none; }
 .report-evidence li, .finding-row-sources li { flex: 0 0 auto; min-width: 0; }
@@ -199,7 +210,28 @@
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
 .pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
 .pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
-.pay-comparable-count { margin-top: .1rem !important; }
+.pay-disclosure-chart { max-width: 48rem; }
+.pay-disclosure-bar { display: flex; height: .65rem; margin-block: .5rem; overflow: hidden; border-radius: 999px; }
+.pay-disclosure-chart .comparable { background: var(--run-blue); }
+.pay-disclosure-chart .disclosed { background: #94acef; }
+.pay-disclosure-chart .missing { background: #dce3ef; }
+.pay-disclosure-strip { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: 0; padding: 0; list-style: none; color: var(--run-muted); font-size: .78rem; }
+.pay-disclosure-strip li { display: flex; align-items: center; gap: .35rem; }
+.pay-disclosure-strip li > span { width: .55rem; height: .55rem; border-radius: 50%; }
+.pay-disclosure-strip strong { font-variant-numeric: tabular-nums; }
+.dimension-report { max-width: 58rem; }
+.dimension-chart, .qualification-chart { display: grid; gap: .7rem; margin: 0; padding: 0; list-style: none; }
+.dimension-chart-row { display: grid; grid-template-columns: minmax(9rem, .8fr) minmax(7rem, 1.4fr) auto; align-items: center; gap: .35rem .75rem; }
+.dimension-label, .qualification-chart-row h3 { min-width: 0; font-size: .86rem; font-weight: 570; overflow-wrap: anywhere; }
+.dimension-chart-row > strong, .qualification-kind > strong { font-size: .76rem; font-weight: 620; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dimension-bar { display: block; height: .5rem; overflow: hidden; border-radius: 999px; background: #e9edf5; }
+.dimension-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--run-blue); }
+.dimension-bar-empty { background: #f0f2f6; }
+.dimension-chart-row > .report-evidence { grid-column: 1 / -1; margin-top: 0; }
+.qualification-chart-row { display: grid; grid-template-columns: minmax(9rem, .8fr) repeat(2, minmax(0, 1fr)); gap: .6rem 1rem; padding-block: .65rem; border-bottom: 1px solid #e7ebf2; }
+.qualification-chart-row h3 { align-self: center; margin: 0; }
+.qualification-kind { display: grid; grid-template-columns: auto minmax(3rem, 1fr) auto; align-items: center; gap: .35rem .5rem; min-width: 0; font-size: .75rem; }
+.qualification-kind > .report-evidence { grid-column: 1 / -1; margin-block: 0; }
 .pay-evidence-group { margin-top: 1rem; }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }
@@ -263,6 +295,11 @@
   .run-criteria { grid-template-columns: minmax(0, 1fr); gap: .9rem; }
   .run-criterion-locations { grid-column: auto; }
   .run-answer-row { align-items: stretch; flex-direction: column; }
+  .pay-interval-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .pay-interval-track { grid-column: 1 / -1; grid-row: 2; }
+  .dimension-chart-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dimension-chart-row > .dimension-bar { grid-column: 1 / -1; grid-row: 2; }
+  .qualification-chart-row { grid-template-columns: minmax(0, 1fr); }
   .posting-dialog { width: calc(100vw - 1rem); max-height: 94svh; border-radius: .85rem; }
   .posting-dialog-columns { grid-template-columns: minmax(0, 1fr); gap: 1.3rem; }
   .posting-dialog-columns .posting-source-panel:last-child { grid-column: auto; }

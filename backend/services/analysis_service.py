@@ -12,6 +12,7 @@ from html import escape
 from itertools import combinations
 from random import random
 from statistics import quantiles
+from typing import Literal
 from urllib.parse import quote as url_quote
 
 import ijson
@@ -48,7 +49,9 @@ from backend.types.retrieval import (
     ObservedDemand,
     PayDisclosure,
     PayPeriod,
+    QualificationComparison,
     Recommendations,
+    ReportDimensions,
     ReportFinding,
     RetrievalState,
     RunNotes,
@@ -92,6 +95,9 @@ class Extraction(BaseModel):
     hiring_patterns: list[Finding]
     pay: list[PayObservation]
     pay_disclosures: list[JobEvidence] = Field(default_factory=list)
+    work_arrangements: list[Finding] = Field(default_factory=list)
+    required_qualifications: list[Finding] = Field(default_factory=list)
+    preferred_qualifications: list[Finding] = Field(default_factory=list)
     broader_keywords: NonBlank | None = None
     more_evidence_reason: NonBlank | None = None
     search_keywords: NonBlank | None = None
@@ -107,6 +113,11 @@ class EvidenceArguments(BaseModel):
 
 class FindingArguments(BaseModel):
     label: str
+    evidence: list[EvidenceArguments]
+
+
+class WorkArrangementArguments(BaseModel):
+    label: Literal["On-site", "Hybrid", "Remote", "Flexible"]
     evidence: list[EvidenceArguments]
 
 
@@ -128,6 +139,9 @@ class ExtractionArguments(BaseModel):
     hiring_patterns: list[FindingArguments]
     pay: list[PayArguments]
     pay_disclosures: list[EvidenceArguments]
+    work_arrangements: list[WorkArrangementArguments]
+    required_qualifications: list[FindingArguments]
+    preferred_qualifications: list[FindingArguments]
     outlook: OutlookArguments | None
     broader_keywords: str | None
     more_evidence_reason: str | None
@@ -139,6 +153,9 @@ def record_evidence(
     hiring_patterns: list[FindingArguments],
     pay: list[PayArguments],
     pay_disclosures: list[EvidenceArguments],
+    work_arrangements: list[WorkArrangementArguments],
+    required_qualifications: list[FindingArguments],
+    preferred_qualifications: list[FindingArguments],
     outlook: OutlookArguments | None,
     broader_keywords: str | None,
     more_evidence_reason: str | None,
@@ -259,6 +276,41 @@ def _findings(
     return sorted(result, key=lambda finding: (-len(finding.evidence), finding.label.casefold()))
 
 
+def _report_dimensions(extractions: list[Extraction], reviewed: dict[str, dict]) -> ReportDimensions | None:
+    arrangements = _findings([item for batch in extractions for item in batch.work_arrangements], reviewed)
+    category_counts = Counter(citation.job_id for finding in arrangements for citation in finding.evidence)
+    for finding in arrangements:
+        finding.evidence = [citation for citation in finding.evidence if category_counts[citation.job_id] == 1]
+        finding.posting_count = len(finding.evidence)
+    arrangements = [finding for finding in arrangements if finding.evidence]
+    arrangements.sort(key=lambda finding: (-len(finding.evidence), finding.label))
+
+    def qualifications(field: Literal["required_qualifications", "preferred_qualifications"]) -> dict[str, ReportFinding]:
+        findings = [
+            item.model_copy(update={"label": _skill_label(item.label)})
+            for batch in extractions for item in getattr(batch, field)
+        ]
+        return {" ".join(item.label.casefold().split()): item for item in _findings(findings, reviewed)}
+
+    required = qualifications("required_qualifications")
+    preferred = qualifications("preferred_qualifications")
+    comparisons = []
+    for key in required.keys() | preferred.keys():
+        required_evidence = required[key].evidence if key in required else []
+        preferred_evidence = preferred[key].evidence if key in preferred else []
+        comparisons.append(QualificationComparison(
+            label=(required.get(key) or preferred[key]).label,
+            requiredPostingCount=len(required_evidence),
+            preferredPostingCount=len(preferred_evidence),
+            requiredEvidence=required_evidence,
+            preferredEvidence=preferred_evidence,
+        ))
+    comparisons.sort(key=lambda row: (-row.required_posting_count, -row.preferred_posting_count, row.label.casefold()))
+    if not arrangements and not comparisons:
+        return None
+    return ReportDimensions(workArrangements=arrangements, qualifications=comparisons)
+
+
 def _salary(
     pay: list[PayObservation], disclosures: list[JobEvidence], jobs: dict[str, dict],
     *, failed_posting_ids: set[str] | None = None,
@@ -363,7 +415,7 @@ def _resolve_citation(evidence: JobEvidence, batch: dict[str, dict]) -> bool:
     return True
 
 
-def _verify_findings(values: list[FindingArguments], batch: dict[str, dict]) -> list[Finding]:
+def _verify_findings(values: Iterable[FindingArguments | WorkArrangementArguments], batch: dict[str, dict]) -> list[Finding]:
     findings = []
     for item in values:
         evidence = []
@@ -428,6 +480,9 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
         hiring_patterns=patterns,
         pay=pay,
         pay_disclosures=disclosures,
+        work_arrangements=_verify_findings(args.work_arrangements, batch),
+        required_qualifications=_verify_findings(args.required_qualifications, batch),
+        preferred_qualifications=_verify_findings(args.preferred_qualifications, batch),
         outlook=_verified_outlook(args.outlook, batch),
         batch_has_postings=bool(batch),
         broader_keywords=suggestion if isinstance(suggestion, str) and suggestion.strip() else None,
@@ -1249,6 +1304,9 @@ async def analyse_postings(
         brief=_summary(role, notes, skills, patterns, salary, reviewed_count=len(jobs) - len(failed_posting_ids)),
         skills=skills,
         hiringPatterns=patterns,
+        reportDimensions=_report_dimensions(
+            extractions, {job_id: job for job_id, job in jobs.items() if job_id not in failed_posting_ids},
+        ),
         salary=salary,
         recommendations=_recommendations(jobs, skills, salary),
         runNotes=notes,

@@ -170,6 +170,11 @@ function postingHighlights(analysis?: MarketAnalysis | null): PostingHighlights 
   analysis.hiringPatterns.forEach((item) => addEvidence(item.evidence, findingId('pattern', item.label)));
   analysis.salary.groups.forEach((group, index) => addEvidence(group.evidence, findingId('pay', index)));
   if (analysis.salary.disclosure) addEvidence(analysis.salary.disclosure.evidence, findingId('disclosure', 0));
+  analysis.reportDimensions?.workArrangements.forEach((item, index) => addEvidence(item.evidence, findingId('arrangement', index)));
+  analysis.reportDimensions?.qualifications.forEach((item, index) => {
+    addEvidence(item.requiredEvidence, findingId('qualification-required', index));
+    addEvidence(item.preferredEvidence, findingId('qualification-preferred', index));
+  });
   if (analysis.hiringOutlook?.evidence) addEvidence(analysis.hiringOutlook.evidence, findingId('outlook', 0));
   analysis.recommendations?.titles.forEach((item, index) => addEvidence(item.evidence, findingId('title', index)));
 
@@ -315,10 +320,6 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
 
 function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][number] }) {
   const [showDetails, setShowDetails] = useState(true);
-  const distributions = [
-    ['Median lower bound', group.lowerBoundDistribution],
-    ['Median upper bound', group.upperBoundDistribution],
-  ] as const;
   const currencyFormat = new Intl.NumberFormat(group.currency === 'INR' ? 'en-IN' : undefined, { style: 'currency', currency: group.currency, minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const format = (amount: number) => currencyFormat.format(amount);
   const formatHeadline = (amount: number) => {
@@ -334,41 +335,75 @@ function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][
   const typicalRange = group.lowerBoundDistribution && group.upperBoundDistribution
     ? `${formatHeadline(group.lowerBoundDistribution.median)}–${formatHeadline(group.upperBoundDistribution.median)}`
     : null;
-  if (!typicalRange) return <p className="pay-typical"><strong>Advertised range</strong><span>{observedRange} per {group.period}</span></p>;
+  const intervals = [
+    ['Starting offers', group.lowerBoundDistribution],
+    ['Top offers', group.upperBoundDistribution],
+  ] as const;
+  const availableIntervals = intervals.flatMap(([label, distribution]) => distribution ? [{ label, distribution }] : []);
+  const axisMinimum = Math.min(...availableIntervals.map(({ distribution }) => distribution.q1));
+  const axisMaximum = Math.max(...availableIntervals.map(({ distribution }) => distribution.q3));
+  const axisRange = axisMaximum - axisMinimum;
+  const axisPosition = (amount: number) => axisRange ? `${((amount - axisMinimum) / axisRange) * 100}%` : '50%';
   return <>
-    <p className="pay-typical"><strong>Typical advertised pay</strong><span>{typicalRange} per {group.period}</span></p>
-    {showDetails && <dl className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
-      <dt>{label}</dt>
-      <dd>{format(distribution.median)}</dd>
-      <dd className="report-count">Middle 50% · {format(distribution.q1)}–{format(distribution.q3)}</dd>
-    </div>)}</dl>}
-    <button type="button" className="pay-detail-toggle" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>{showDetails ? 'Hide range details' : 'Show range details'}</button>
-    {showDetails && <p className="report-count">Full advertised range · {observedRange}</p>}
+    <p className="pay-typical"><strong>{typicalRange ? 'Typical advertised pay' : 'Advertised range'}</strong><span>{typicalRange ? `${typicalRange} per ${group.period}` : `${observedRange} per ${group.period}`}</span></p>
+    {showDetails && availableIntervals.length > 0 && <div className="pay-distributions">
+      <div className="pay-interval-chart" role="img" aria-label={`Middle 50% of advertised pay per ${group.period}. ${availableIntervals.map(({ label, distribution }) => `${label}: ${format(distribution.q1)} to ${format(distribution.q3)}, middle value ${format(distribution.median)}`).join('. ')}.`}>
+        <p className="report-count">Middle 50% of advertised amounts · Dot marks the median</p>
+        {availableIntervals.map(({ label, distribution }) => <div className="pay-interval-row" key={label}>
+          <span className="pay-interval-label">{label}</span>
+          <span className="pay-interval-track" aria-hidden="true">
+            <span className="pay-interval-range" style={{ left: axisPosition(distribution.q1), width: `${axisRange ? ((distribution.q3 - distribution.q1) / axisRange) * 100 : 0}%` }} />
+            <span className="pay-interval-median" style={{ left: axisPosition(distribution.median) }} />
+          </span>
+          <span className="pay-interval-values">{format(distribution.q1)}–{format(distribution.q3)}</span>
+        </div>)}
+      </div>
+    </div>}
+    {availableIntervals.length > 0 && <button type="button" className="pay-detail-toggle" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>{showDetails ? 'Hide range details' : 'Show range details'}</button>}
+    {showDetails && availableIntervals.length > 0 && <p className="report-count">Full advertised range · {observedRange}</p>}
   </>;
+}
+
+function PayDisclosureChart({ disclosure }: { disclosure: NonNullable<MarketAnalysis['salary']['disclosure']> }) {
+  const { reviewedPostingCount, disclosedPostingCount, comparablePostingCount } = disclosure;
+  if (!reviewedPostingCount) return null;
+  const segments = [
+    { label: 'Comparable pay', count: comparablePostingCount, tone: 'comparable' },
+    { label: 'Pay disclosed, not comparable', count: disclosedPostingCount - comparablePostingCount, tone: 'disclosed' },
+    { label: 'No pay found', count: reviewedPostingCount - disclosedPostingCount, tone: 'missing' },
+  ];
+  return <div className="pay-disclosure-chart">
+    <p className="pay-disclosure-line">{disclosedPostingCount} of {reviewedPostingCount} ads disclosed pay</p>
+    <div className="pay-disclosure-bar" aria-hidden="true">{segments.map(({ count, tone }) => <span key={tone} className={tone} style={{ flexGrow: count }} />)}</div>
+    <ul className="pay-disclosure-strip" aria-label="Pay disclosure counts">{segments.map(({ label, count, tone }) => (
+      <li key={tone}><span className={tone} aria-hidden="true" /><strong>{count}</strong> {label}</li>
+    ))}</ul>
+  </div>;
 }
 
 function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
   const [copyMessage, setCopyMessage] = useState('');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(analysis.markdown ?? '');
-  const skillRowsRef = useRef<HTMLDivElement>(null);
-  const previousSkillPositions = useRef(new Map<string, DOMRect>());
-  const skillTransitions = useRef(new Map<HTMLElement, Animation>());
+  const reportRef = useRef<HTMLElement>(null);
+  const previousFindingPositions = useRef(new Map<string, DOMRect>());
+  const findingTransitions = useRef(new Map<HTMLElement, Animation>());
+  const findingRowsClass = `finding-rows${hideCitations ? ' is-uncited' : ''}`;
   const toggleReportCitations = () => {
-    const rows = skillRowsRef.current?.querySelectorAll<HTMLElement>('.report-finding') ?? [];
-    previousSkillPositions.current = new Map(Array.from(rows, (row) => [row.id, row.getBoundingClientRect()]));
+    const rows = reportRef.current?.querySelectorAll<HTMLElement>('.skills-report .report-finding-row') ?? [];
+    previousFindingPositions.current = new Map(Array.from(rows, (row) => [row.id, row.getBoundingClientRect()]));
     toggleCitations();
   };
   useLayoutEffect(() => {
-    const rows = skillRowsRef.current;
-    if (!rows) return;
-    for (const transition of skillTransitions.current.values()) transition.cancel();
-    skillTransitions.current.clear();
-    const items = Array.from(rows.querySelectorAll<HTMLElement>('.report-finding'));
+    const report = reportRef.current;
+    if (!report) return;
+    for (const transition of findingTransitions.current.values()) transition.cancel();
+    findingTransitions.current.clear();
+    const items = Array.from(report.querySelectorAll<HTMLElement>('.skills-report .report-finding-row'));
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const duration = Number.parseFloat(getComputedStyle(rows).getPropertyValue('--queue-motion-ms'));
+      const duration = Number.parseFloat(getComputedStyle(report).getPropertyValue('--queue-motion-ms'));
       for (const item of items) {
-        const previous = previousSkillPositions.current.get(item.id);
+        const previous = previousFindingPositions.current.get(item.id);
         if (!previous) continue;
         const current = item.getBoundingClientRect();
         const x = previous.left - current.left;
@@ -378,11 +413,11 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
             [{ transform: `translate(${x}px, ${y}px)` }, { transform: 'translate(0, 0)' }],
             { duration, easing: 'ease-out' },
           );
-          skillTransitions.current.set(item, transition);
+          findingTransitions.current.set(item, transition);
         }
       }
     }
-    previousSkillPositions.current.clear();
+    previousFindingPositions.current.clear();
   }, [hideCitations]);
   useEffect(() => { setDraft(analysis.markdown ?? ''); setEditing(false); }, [analysis.markdown]);
   const copyMarkdown = async () => {
@@ -395,7 +430,13 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {item.postingCount !== undefined && <p className="report-count">Used in {item.postingCount} {item.postingCount === 1 ? 'job ad' : 'job ads'}</p>}
     <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={key} label={item.label} onShowSources={onShowSources} />
   </article>;
-  return <section className="run-report" aria-labelledby="run-report-title">
+  const outlookJobIds = new Set((analysis.hiringOutlook?.evidence ?? []).map(({ jobId }) => jobId));
+  const outlookPatternSupport = analysis.hiringPatterns.map((pattern) => ({
+    label: pattern.label,
+    count: new Set(pattern.evidence.map(({ jobId }) => jobId).filter((jobId) => outlookJobIds.has(jobId))).size,
+  })).filter(({ count }) => count > 0);
+  const outlookPostingCount = outlookJobIds.size;
+  return <section ref={reportRef} className="run-report" aria-labelledby="run-report-title">
     <div className="run-report-heading">
       <h2 id="run-report-title">Market brief</h2>
       <div className="run-report-actions">
@@ -413,7 +454,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {editing && <label className="brief-editor-label">Brief Markdown<textarea className="brief-editor" value={draft} onChange={(event) => setDraft(event.target.value)} /></label>}
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
-    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
+    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{outlookPatternSupport.length > 0 && <div className="outlook-pattern-chart"><h3>Patterns in outlook evidence</h3><ul aria-label="Hiring patterns documented in outlook evidence">{outlookPatternSupport.map(({ label: patternLabel, count }) => <li key={patternLabel}><span>{patternLabel}</span><span className="outlook-pattern-bar" aria-hidden="true"><span style={{ width: `${(count / outlookPostingCount) * 100}%` }} /></span><strong>{count} of {outlookPostingCount}</strong></li>)}</ul><p className="report-count">Postings cited in the outlook</p></div>}{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
     {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
       {([
         ['Market read', analysis.consultantBrief.marketRead],
@@ -423,16 +464,44 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
         ['Client decisions', analysis.consultantBrief.clientDecisions],
       ] as const).filter(([, content]) => content?.trim()).map(([heading, content]) => <section className="consultant-brief-section" key={heading}><h3>{heading}</h3><p>{content}</p></section>)}
     </section>}
+    {!!analysis.reportDimensions?.workArrangements.length && <section className="run-report-group dimension-report"><h2>Work arrangements</h2>
+      <ul className="dimension-chart" aria-label="Work arrangement mentions">
+        {analysis.reportDimensions.workArrangements.map((item, index) => <li className="dimension-chart-row" id={findingId('arrangement', index)} tabIndex={-1} key={item.label}>
+          <span className="dimension-label">{item.label}</span>
+          {analysis.reviewedPostingCount ? <span className="dimension-bar" aria-hidden="true"><span style={{ width: `${(item.postingCount / analysis.reviewedPostingCount) * 100}%` }} /></span> : <span className="dimension-bar dimension-bar-empty" aria-hidden="true" />}
+          <strong>{item.postingCount}{analysis.reviewedPostingCount ? ` of ${analysis.reviewedPostingCount}` : ''}</strong>
+          <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('arrangement', index)} label={item.label} onShowSources={onShowSources} />
+        </li>)}
+      </ul>
+    </section>}
+    {!!analysis.reportDimensions?.qualifications.length && <section className="run-report-group dimension-report"><h2>Qualifications</h2>
+      <ul className="qualification-chart" aria-label="Required and preferred qualification mentions">
+        {analysis.reportDimensions.qualifications.map((item, index) => <li className="qualification-chart-row" key={item.label}>
+          <h3>{item.label}</h3>
+          {(['Required', 'Preferred'] as const).map((kind) => {
+            const required = kind === 'Required';
+            const count = required ? item.requiredPostingCount : item.preferredPostingCount;
+            const evidence = required ? item.requiredEvidence : item.preferredEvidence;
+            const target = findingId(required ? 'qualification-required' : 'qualification-preferred', index);
+            return <div className="qualification-kind" id={target} tabIndex={-1} key={kind}>
+              <span>{kind}</span>
+              {analysis.reviewedPostingCount ? <span className="dimension-bar" aria-hidden="true"><span style={{ width: `${(count / analysis.reviewedPostingCount) * 100}%` }} /></span> : <span className="dimension-bar dimension-bar-empty" aria-hidden="true" />}
+              <strong>{count}{analysis.reviewedPostingCount ? ` of ${analysis.reviewedPostingCount}` : ''}</strong>
+              <EvidenceList evidence={evidence} postings={postings} openPosting={openPosting} target={target} label={`${kind.toLowerCase()} ${item.label}`} onShowSources={onShowSources} />
+            </div>;
+          })}
+        </li>)}
+      </ul>
+    </section>}
     {analysis.skills.length > 0 && <section className="run-report-group skills-report"><h2>Skills in demand</h2>
-      <div ref={skillRowsRef} className={`finding-rows${hideCitations ? ' is-uncited' : ''}`}>{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
+      <div className={findingRowsClass}>{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
     {analysis.hiringPatterns.length > 0 && <section className="run-report-group hiring-patterns-report"><h2>Hiring patterns</h2>
       <div className="finding-rows">{analysis.hiringPatterns.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('pattern', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
     {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient') && <section className="run-report-group pay-report"><h2>Pay</h2>
       {analysis.salary.disclosure && <>
-        <p className="pay-disclosure-line">Pay disclosed in {analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings{analysis.salary.disclosure.rate !== null && ` (${Math.round(analysis.salary.disclosure.rate * 100)}%)`}.</p>
-        <p className="report-count pay-comparable-count">Comparable postings: {analysis.salary.disclosure.comparablePostingCount}</p>
+        <PayDisclosureChart disclosure={analysis.salary.disclosure} />
         <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} label="Pay disclosures" onShowSources={onShowSources} /></div>
       </>}
       {analysis.salary.groups.length === 0 && <p className="pay-guidance">

@@ -11,6 +11,18 @@ For hiring patterns, use specific, neutral labels for conditions observed in thi
 sample, such as on-site work, a stated experience level, contract work, or an
 explicit qualification. Keep only positively supported observations. Preserve
 negation and qualifiers in quotes. Do not guess whether a skill is required.
+Fill the following chart inputs separately from the general findings. Group
+citations for the same label and use at most one citation per posting per label.
+- work_arrangements uses On-site, Hybrid, Remote, or Flexible. Use one label per
+  posting. Flexible means the advert explicitly offers a choice of arrangements.
+  A partial remote schedule with required office days is Hybrid. Omit unstated
+  arrangements. A city or office address alone is insufficient.
+- required_qualifications lists named skills, credentials, or experience the ad
+  explicitly requires. preferred_qualifications lists named skills, credentials,
+  or experience explicitly marked preferred, desirable or a plus. Use the same
+  short label for the same qualification across both arrays. Cite the wording
+  indicating whether it is required or preferred. Omit unclassified mentions.
+Return an empty array for any of these fields with no supported observations.
 Each quote must be copied verbatim from the title or the description of its jobId.
 For pay, use advertised base pay only. Include text identifying the amount as pay,
 exact numeric bounds, an unambiguous currency designation and a clearly stated
