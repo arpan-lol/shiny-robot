@@ -417,6 +417,25 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   const knownIds = useRef(new Set(run.postings.map(({ id }) => id)));
   const pendingIds = useRef<string[]>([]);
   const revealTimer = useRef<number | undefined>(undefined);
+  const visibleIdsRef = useRef(visibleIds);
+  const capacityRef = useRef(1);
+  const overflowReached = useRef(false);
+
+  const syncVisibleIds = (next: Set<string>) => {
+    visibleIdsRef.current = next;
+    setVisibleIds(next);
+  };
+  const addVisibleIds = (ids: string[]) => {
+    if (!ids.length) return;
+    const next = new Set(visibleIdsRef.current);
+    ids.forEach((id) => next.add(id));
+    syncVisibleIds(next);
+  };
+  const revealAllPending = () => {
+    if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current);
+    revealTimer.current = undefined;
+    addVisibleIds(pendingIds.current.splice(0));
+  };
 
   useEffect(() => {
     const node = queueRef.current;
@@ -433,16 +452,28 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
       revealTimer.current = undefined;
       pendingIds.current = [];
       run.postings.forEach(({ id }) => knownIds.current.add(id));
-      setVisibleIds(new Set(run.postings.map(({ id }) => id)));
+      const hydratedIds = new Set(run.postings.map(({ id }) => id));
+      syncVisibleIds(hydratedIds);
+      overflowReached.current = hydratedIds.size >= capacityRef.current;
       return;
     }
     if (!additions.length) return;
     additions.forEach(({ id }) => knownIds.current.add(id));
     pendingIds.current.push(...additions.map(({ id }) => id).reverse());
+    if (overflowReached.current || visibleIdsRef.current.size >= capacityRef.current) {
+      overflowReached.current = true;
+      revealAllPending();
+      return;
+    }
     const revealNext = () => {
       const id = pendingIds.current.shift();
       if (!id) { revealTimer.current = undefined; return; }
-      setVisibleIds((ids) => new Set(ids).add(id));
+      addVisibleIds([id]);
+      if (visibleIdsRef.current.size >= capacityRef.current) {
+        overflowReached.current = true;
+        revealAllPending();
+        return;
+      }
       revealTimer.current = window.setTimeout(revealNext, 1000);
     };
     if (revealTimer.current === undefined) revealNext();
@@ -455,6 +486,14 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   const gap = 12;
   const columns = queueWidth ? Math.max(1, Math.floor((queueWidth + gap) / (cardWidth + gap))) : 1;
   const capacity = columns * 2;
+
+  useLayoutEffect(() => {
+    capacityRef.current = capacity;
+    if (visibleIdsRef.current.size >= capacity) {
+      overflowReached.current = true;
+      revealAllPending();
+    }
+  }, [capacity]);
   const shownCount = visiblePostings.length > capacity ? capacity - 1 : visiblePostings.length;
   const queuePostings = visiblePostings.slice(0, shownCount);
   const overflowCount = visiblePostings.length - queuePostings.length;
