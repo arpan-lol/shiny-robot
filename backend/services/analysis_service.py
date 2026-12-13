@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from datetime import datetime
 from html import escape
+from itertools import combinations
 from statistics import quantiles
 from urllib.parse import quote as url_quote
 
@@ -767,6 +768,21 @@ def _consultant_brief(brief: AnalysisBrief, role: str, notes: RunNotes | None) -
             + "Put a skill under required qualifications when the hire needs it on day one. "
             "Use preferred qualifications for skills the team can teach after hiring."
         )
+        supporting_jobs = [
+            (skill.label, {citation.job_id for citation in skill.evidence})
+            for skill in brief.skills
+        ]
+        most_common_pair = max(
+            ((len(left_jobs & right_jobs), left, right)
+             for (left, left_jobs), (right, right_jobs) in combinations(supporting_jobs, 2)),
+            default=(0, "", ""),
+        )
+        count, first_skill, second_skill = most_common_pair
+        if count > 1:
+            requirements += (
+                f" {first_skill} and {second_skill} appeared together in {_postings(count)}. "
+                "If the job uses them together, ask candidates for one example that demonstrates both skills."
+            )
         role_positioning.append(
             f"Suggested opening: “We’re hiring for a {title} role. Tell us how you’ve applied skills such as "
             f"{skill_names} to work you can walk us through.”"
