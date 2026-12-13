@@ -170,22 +170,27 @@
 .report-finding.report-finding-row { margin: 0; padding-block: .55rem; border-bottom: 1px solid #e7ebf2; }
 .finding-row-content { position: relative; display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .finding-row-content > h3 { min-width: 0; flex: 0 1 auto; margin: 0; font-size: .96rem; font-weight: 620; line-height: 1.35; overflow-wrap: anywhere; }
-.finding-row-sources { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: nowrap; align-items: center; gap: .45rem; }
+.finding-row-sources { display: flex; min-width: 4em; flex: 1 1 0; flex-wrap: nowrap; align-items: center; gap: .45rem; }
 .finding-row-sources .source-citation { flex: 0 1 auto; margin: 0; }
 .finding-sources-more { display: inline-flex; min-height: 1.7rem; flex: 0 0 auto; align-items: center; justify-content: center; padding: .15rem .55rem; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c; font: inherit; font-size: .73rem; font-weight: 650; cursor: pointer; }
 .finding-sources-more:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
-.finding-row-measure { position: absolute; inset: 0 auto auto 0; display: flex; width: max-content; height: 0; align-items: center; gap: .45rem; overflow: clip; contain: layout paint; clip-path: inset(0); visibility: hidden; pointer-events: none; }
-.finding-row-measure-chip { flex: 0 0 auto; margin: 0; }
 .report-finding { margin-block: .9rem; }
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
 .report-tag { display: inline-block; margin-inline-start: .45rem; padding: .12rem .45rem; border: 1px solid #d8deea; border-radius: 999px; color: #394866; font-size: .72rem; font-weight: 650; line-height: 1.35; vertical-align: .05em; }
 .pay-distributions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .9rem; margin-block: .9rem; }
+.pay-typical { display: grid; justify-items: start; gap: .15rem; margin-block: .75rem .35rem; }
+.pay-typical strong { font-size: .9rem; font-weight: 650; }
+.pay-typical span { font-size: clamp(1.25rem, 3vw, 1.8rem); font-weight: 680; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
 .pay-distribution dt { color: var(--run-muted); font-size: .82rem; }
 .pay-distribution dd { margin: .2rem 0 0; font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .pay-distribution dd.report-count { font-size: .78rem; font-weight: 400; }
 .pay-detail-toggle { margin-top: .45rem; padding: 0; border: 0; background: transparent; color: var(--run-blue); font: inherit; font-size: .76rem; font-weight: 620; cursor: pointer; }
-.report-evidence { display: flex; flex-wrap: wrap; gap: .45rem; margin: .6rem 0; padding: 0; list-style: none; }
+.report-evidence { position: relative; display: flex; width: 100%; min-width: 0; flex-wrap: nowrap; align-items: center; gap: .45rem; margin: .6rem 0; padding: 0; overflow: hidden; list-style: none; }
+.report-evidence li, .finding-row-sources li { flex: 0 0 auto; min-width: 0; }
+.report-evidence .source-citation, .finding-row-sources .source-citation { max-width: min(100%, 14rem); margin: 0; }
+.citation-measure { position: absolute; inset: 0 auto auto 0; display: flex; width: max-content; height: 0; align-items: center; gap: .45rem; overflow: clip; contain: layout paint; clip-path: inset(0); visibility: hidden; pointer-events: none; }
+.citation-measure-chip { flex: 0 0 auto; margin: 0; }
 .source-citation { display: inline-flex; max-width: min(100%, 14rem); align-items: center; gap: .4rem; margin-top: .45rem; padding: .2rem .5rem .2rem .25rem; overflow: hidden; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c !important; font-size: .73rem !important; font-weight: 580; cursor: pointer; }
 .source-citation > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-citation img { inline-size: 1rem; block-size: 1rem; object-fit: contain; }

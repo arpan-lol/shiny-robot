@@ -250,46 +250,27 @@ function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () =
   </button>;
 }
 
-function EvidenceList({ evidence, postings, openPosting, target }: { evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string }) {
-  if (!openPosting) return null;
-  const sources = new Set(evidence.map(({ jobId }) => jobId));
-  const matched = postings.filter(({ id }) => sources.has(id));
-  if (!matched.length) return null;
-  return <ul className="report-evidence">{matched.map((posting) =>
-    <li key={posting.id}><SourceCitation posting={posting} onOpen={() => openPosting(posting.id, evidence.find(({ jobId }) => jobId === posting.id)?.quote, target)} /></li>
-  )}</ul>;
-}
-
-function FindingRow({ label, evidence, postings, openPosting, target, onShowSources }: { label: string; evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string; onShowSources: (sources: RunPosting[], label: string) => void }) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+function CitationList({ matched, evidence, openPosting, target, label, onShowSources, className = 'report-evidence' }: { matched: RunPosting[]; evidence: Evidence[]; openPosting?: OpenPosting; target: string; label: string; onShowSources: (sources: RunPosting[], label: string) => void; className?: string }) {
+  const listRef = useRef<HTMLUListElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
   const [visibleCount, setVisibleCount] = useState(0);
-  const matched = openPosting ? postings.filter((posting) => evidence.some(({ jobId }) => jobId === posting.id)) : [];
-
   useEffect(() => {
-    const row = rowRef.current;
-    const heading = headingRef.current;
+    const list = listRef.current;
     const measure = measureRef.current;
-    if (!row || !heading || !measure) return;
+    if (!list || !measure) return;
     const update = () => {
-      const sources = row.querySelector<HTMLElement>('.finding-row-sources');
-      const sourceGap = Number.parseFloat(getComputedStyle(sources ?? row).columnGap) || 0;
-      const rowGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+      const gap = Number.parseFloat(getComputedStyle(list).columnGap) || 0;
+      const available = list.clientWidth;
       const more = measure.querySelector<HTMLElement>('[data-more]');
-      const moreWidth = more?.getBoundingClientRect().width ?? 0;
-      const firstLineWidth = row.clientWidth - heading.getBoundingClientRect().width - rowGap;
-      const available = firstLineWidth >= moreWidth ? firstLineWidth : row.clientWidth;
-      const chips = Array.from(measure.children) as HTMLElement[];
-      const widths = chips.slice(0, matched.length).map((chip) => chip.getBoundingClientRect().width);
+      const chips = Array.from(measure.children).slice(0, matched.length) as HTMLElement[];
       let count = 0;
       let used = 0;
-      for (const width of widths) {
-        const next = used + (count ? sourceGap : 0) + width;
+      for (const chip of chips) {
         const remaining = matched.length - count - 1;
-        if (more && remaining) more.textContent = `+${remaining}`;
-        const currentMoreWidth = remaining ? (more?.getBoundingClientRect().width ?? 0) : 0;
-        if (next + (remaining ? sourceGap + currentMoreWidth : 0) > available) break;
+        if (more) more.textContent = `+${remaining}`;
+        const moreWidth = remaining ? more?.getBoundingClientRect().width ?? 0 : 0;
+        const next = used + (count ? gap : 0) + chip.getBoundingClientRect().width;
+        if (next + (remaining ? gap + moreWidth : 0) > available) break;
         used = next;
         count += 1;
       }
@@ -297,26 +278,37 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
     };
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(row);
-    observer.observe(heading);
+    observer.observe(list);
     observer.observe(measure);
     Array.from(measure.children).forEach((child) => observer.observe(child));
     return () => observer.disconnect();
   }, [matched.length, label]);
-
   const visible = matched.slice(0, visibleCount);
   const hidden = matched.slice(visibleCount);
+  if (!matched.length || !openPosting) return null;
+  return <><ul className={className} ref={listRef} aria-label={`Sources for ${label}`}>
+    {visible.map((posting) => <li key={posting.id}><SourceCitation posting={posting} onOpen={() => openPosting(posting.id, evidence.find(({ jobId }) => jobId === posting.id)?.quote, target)} /></li>)}
+    {hidden.length > 0 && <li><button type="button" className="finding-sources-more" onClick={() => onShowSources(hidden, label)} aria-haspopup="dialog" aria-label={`Show ${hidden.length} more sources for ${label}`}>+{hidden.length}</button></li>}
+  </ul><span className="citation-measure" ref={measureRef} aria-hidden="true">
+    {matched.map((posting) => <span className="source-citation citation-measure-chip" key={posting.id}>{posting.logoUrl && <img src={posting.logoUrl} alt="" />}<span>{posting.employer}</span></span>)}
+    <span className="finding-sources-more citation-measure-chip" data-more>+{matched.length}</span>
+  </span></>;
+}
+
+function EvidenceList({ evidence, postings, openPosting, target, label, onShowSources }: { evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string; label: string; onShowSources: (sources: RunPosting[], label: string) => void }) {
+  if (!openPosting) return null;
+  const sources = new Set(evidence.map(({ jobId }) => jobId));
+  const matched = postings.filter(({ id }) => sources.has(id));
+  if (!matched.length) return null;
+  return <CitationList matched={matched} evidence={evidence} openPosting={openPosting} target={target} label={label} onShowSources={onShowSources} />;
+}
+
+function FindingRow({ label, evidence, postings, openPosting, target, onShowSources }: { label: string; evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string; onShowSources: (sources: RunPosting[], label: string) => void }) {
+  const matched = openPosting ? postings.filter((posting) => evidence.some(({ jobId }) => jobId === posting.id)) : [];
   return <article className="report-finding report-finding-row" id={target} tabIndex={-1}>
-    <div className="finding-row-content" ref={rowRef}>
-      <h3 ref={headingRef}>{label}</h3>
-      {matched.length > 0 && <div className="finding-row-sources" aria-label={`Sources for ${label}`}>
-        {visible.map((posting) => <SourceCitation key={posting.id} posting={posting} onOpen={() => openPosting?.(posting.id, evidence.find(({ jobId }) => jobId === posting.id)?.quote, target)} />)}
-      {hidden.length > 0 && <button type="button" className="finding-sources-more" onClick={() => onShowSources(hidden, label)} aria-haspopup="dialog" aria-label={`Show ${hidden.length} more sources for ${label}`}>+{hidden.length}</button>}
-      </div>}
-      <span className="finding-row-measure" ref={measureRef} aria-hidden="true">
-        {matched.map((posting) => <span className="source-citation finding-row-measure-chip" key={posting.id}>{posting.logoUrl && <img src={posting.logoUrl} alt="" />}<span>{posting.employer}</span></span>)}
-        <span className="finding-sources-more finding-row-measure-chip" data-more>+{matched.length}</span>
-      </span>
+    <div className="finding-row-content">
+      <h3>{label}</h3>
+      {matched.length > 0 && <CitationList matched={matched} evidence={evidence} openPosting={openPosting} target={target} label={label} onShowSources={onShowSources} className="finding-row-sources" />}
     </div>
   </article>;
 }
@@ -327,15 +319,29 @@ function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][
     ['Median lower bound', group.lowerBoundDistribution],
     ['Median upper bound', group.upperBoundDistribution],
   ] as const;
-  const format = (amount: number) => amount.toLocaleString(group.currency === 'INR' ? 'en-IN' : undefined);
+  const currencyFormat = new Intl.NumberFormat(group.currency === 'INR' ? 'en-IN' : undefined, { style: 'currency', currency: group.currency, minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const format = (amount: number) => currencyFormat.format(amount);
+  const formatHeadline = (amount: number) => {
+    if (group.currency === 'INR' && amount >= 10000000) {
+      return `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 }).format(amount / 10000000)} crore`;
+    }
+    if (group.currency === 'INR' && amount >= 100000) {
+      return `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 }).format(amount / 100000)} lakh`;
+    }
+    return currencyFormat.format(amount);
+  };
   const observedRange = `${format(group.minimum)}–${format(group.maximum)}`;
-  if (!group.lowerBoundDistribution && !group.upperBoundDistribution) return <p>Advertised range {observedRange}</p>;
+  const typicalRange = group.lowerBoundDistribution && group.upperBoundDistribution
+    ? `${formatHeadline(group.lowerBoundDistribution.median)}–${formatHeadline(group.upperBoundDistribution.median)}`
+    : null;
+  if (!typicalRange) return <p className="pay-typical"><strong>Advertised range</strong><span>{observedRange} per {group.period}</span></p>;
   return <>
-    <dl className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
+    <p className="pay-typical"><strong>Typical advertised pay</strong><span>{typicalRange} per {group.period}</span></p>
+    {showDetails && <dl className="pay-distributions">{distributions.map(([label, distribution]) => distribution && <div className="pay-distribution" key={label}>
       <dt>{label}</dt>
       <dd>{format(distribution.median)}</dd>
-      {showDetails && <dd className="report-count">Middle 50% · {format(distribution.q1)}–{format(distribution.q3)}</dd>}
-    </div>)}</dl>
+      <dd className="report-count">Middle 50% · {format(distribution.q1)}–{format(distribution.q3)}</dd>
+    </div>)}</dl>}
     <button type="button" className="pay-detail-toggle" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>{showDetails ? 'Hide range details' : 'Show range details'}</button>
     {showDetails && <p className="report-count">Full advertised range · {observedRange}</p>}
   </>;
@@ -353,8 +359,8 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
   };
   const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" id={key} tabIndex={-1} key={key}>
     <h4>{item.label}</h4>
-    {(item.postingCount !== undefined || item.confidence) && <p className="report-count">{item.postingCount !== undefined ? `${item.postingCount} postings` : ''}{item.confidence && <span className="report-tag">{item.confidence} confidence</span>}</p>}
-    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={key} />
+    {item.postingCount !== undefined && <p className="report-count">Used in {item.postingCount} {item.postingCount === 1 ? 'job ad' : 'job ads'}</p>}
+    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={key} label={item.label} onShowSources={onShowSources} />
   </article>;
   return <section className="run-report" aria-labelledby="run-report-title">
     <div className="run-report-heading">
@@ -374,7 +380,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {editing && <label className="brief-editor-label">Brief Markdown<textarea className="brief-editor" value={draft} onChange={(event) => setDraft(event.target.value)} /></label>}
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
-    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} />}</section>; })()}
+    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
     {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
       {([
         ['Market read', analysis.consultantBrief.marketRead],
@@ -394,19 +400,19 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       {analysis.salary.disclosure && <>
         <p className="pay-disclosure-line">Pay disclosed in {analysis.salary.disclosure.disclosedPostingCount} of {analysis.salary.disclosure.reviewedPostingCount} postings{analysis.salary.disclosure.rate !== null && ` (${Math.round(analysis.salary.disclosure.rate * 100)}%)`}.</p>
         <p className="report-count pay-comparable-count">Comparable postings: {analysis.salary.disclosure.comparablePostingCount}</p>
-        <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} /></div>
+        <div className="pay-disclosure-sources" id={findingId('disclosure', 0)} tabIndex={-1}><EvidenceList evidence={analysis.salary.disclosure.evidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} label="Pay disclosures" onShowSources={onShowSources} /></div>
       </>}
       {analysis.salary.groups.length === 0 && <p className="pay-guidance">
         {analysis.salary.disclosure ? 'There is no comparable advertised pay band. Confirm the approved base-pay range before publishing.' :
           analysis.consultantBrief?.compensation || 'Insufficient comparable pay evidence.'}
       </p>}
-      {analysis.salary.groups.length === 1 && <p className="pay-disclosure-line">Use the advertised medians as a reference when checking the approved pay band.</p>}
+      {analysis.salary.groups.some((group) => group.lowerBoundDistribution && group.upperBoundDistribution) && <p className="pay-disclosure-line">The typical range uses the middle starting offer and the middle top offer across the ads.</p>}
       {analysis.salary.groups.length > 0 && <div className="pay-evidence-group">
       {analysis.salary.groups.map((group, index) => <article className="report-finding" id={findingId('pay', index)} tabIndex={-1} key={findingId('pay', index)}>
         <h4>{group.currency} per {group.period}</h4>
-        <p className="report-count">Reported by {group.postingCount} postings</p>
+        <p className="report-count">Based on {group.postingCount} ads</p>
         <PayDistribution group={group} />
-        <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} />
+        <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} label={`Pay per ${group.period}`} onShowSources={onShowSources} />
       </article>)}
       </div>}
     </section>}
