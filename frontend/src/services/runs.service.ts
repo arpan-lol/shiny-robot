@@ -1,4 +1,4 @@
-import type { JobPosting, MarketAnalysis } from './sse.service';
+import type { ScoutIntake, JobPosting, MarketAnalysis } from './sse.service';
 
 export type RunPhase = 'planning' | 'searching' | 'analysing' | 'summarizing' | 'completed' | 'failed' | 'interrupted' | 'awaiting_answer';
 export type RunSummary = { id: string; title: string; status: RunPhase; createdAt: string };
@@ -21,11 +21,21 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error('Could not reach the scout. Check your connection and try again.');
   }
   if (!response.ok) {
-    const message = await response.text().catch(() => '');
-    throw new Error(message.trim() || `The scout could not complete this request (HTTP ${response.status}).`);
+    switch (response.status) {
+      case 404: throw new Error('This run could not be found.');
+      case 409: throw new Error('This action is no longer available for this run.');
+      case 422: throw new Error('Check the information you entered and try again.');
+      default: throw new Error('The service could not complete this request. Try again.');
+    }
   }
   try { return await response.json() as T; }
   catch { throw new Error('The scout returned an unreadable response. Refresh the page to try again.'); }
+}
+
+export function startRun(intake: ScoutIntake) {
+  return requestJson<{ id: string }>('/api/runs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(intake),
+  });
 }
 
 export function listRuns() {

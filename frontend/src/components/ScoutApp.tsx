@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { GeoLocation } from '../lib/geography';
 import type { ScoutIntake } from '../services/sse.service';
-import { listRuns, type RunSummary } from '../services/runs.service';
+import { listRuns, startRun, type RunSummary } from '../services/runs.service';
 import { LocationSearch, MarketMap } from './MarketMap';
 import RunHistory from './RunHistory';
 
@@ -70,13 +70,7 @@ export default function ScoutApp() {
     setError(undefined);
     setActive(true);
     try {
-      const response = await fetch('/api/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(intake),
-      });
-      if (!response.ok) throw new Error(`The scout could not create this search (HTTP ${response.status}).`);
-      const created = await response.json() as { id?: unknown };
+      const created = await startRun(intake);
       if (typeof created.id !== 'string' || !created.id) throw new Error('The scout did not receive a search ID.');
       window.location.assign(`/runs/${encodeURIComponent(created.id)}`);
     } catch (cause) {

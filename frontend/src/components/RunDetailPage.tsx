@@ -105,7 +105,11 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
       listen('questions', (data) => update((current) => ({ ...current, questions: (data as { questions: string[] }).questions })));
       listen('end', (data) => {
         const end = data as { status: string; hasMore: boolean; message?: string };
-        update((current) => ({ ...current, hasMore: end.hasMore, error: ['failed', 'unavailable', 'analysis_failed'].includes(end.status) ? end.message || 'The run could not be completed. Review the criteria and try again.' : current.error }));
+        update((current) => ({ ...current, hasMore: end.hasMore, error: end.status === 'analysis_failed'
+          ? 'The analysis could not be completed. Try again.'
+          : ['failed', 'unavailable'].includes(end.status)
+            ? 'The job search could not be completed. Try again.'
+            : current.error }));
       });
     };
     connectRef.current = openStream;

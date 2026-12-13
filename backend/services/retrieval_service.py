@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ValidationError
 
+from backend import public_errors
 from backend.config import (
     MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS,
     POSTING_TARGET, SERPAPI_CALL_BUDGET,
@@ -174,11 +175,11 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 
     async def search(state: RetrievalState) -> RetrievalState:
         if not providers:
-            return {"questions": [], "outcome": _outcome("unavailable", message="No job sources are configured.")}
+            return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
         if "search_keywords" in state:
             return await fetch_pages(state, state.get("requested_keywords") or state["search_keywords"], state["cohorts"])
         if model is None:
-            return {"questions": [], "outcome": _outcome("unavailable", message="The Azure search model has not been configured.")}
+            return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
 
         request = StartRetrieval.model_validate(state["request"])
         unsupported = sorted({place.country.upper() for place in request.places if not any(provider.source.supports_country(place.country) for provider in providers)})
@@ -223,8 +224,8 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         except Exception as error:
             await trace_event("search.error", error)
             if getattr(error, "status_code", None) in {401, 403, 404}:
-                return {"questions": [], "outcome": _outcome("unavailable", message="Azure rejected the configured search model or credentials.")}
-            return {"questions": [], "outcome": _outcome("failed", message="The planning request to Azure failed.")}
+                return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
+            return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
 
         try:
             await trace_event("agent.decision", decision)
@@ -235,12 +236,12 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             await trace_event("tool.result", result)
         except (AttributeError, KeyError, OverflowError, ValidationError, ValueError) as error:
             await trace_event("tool.error", error)
-            return {"questions": [], "outcome": _outcome("failed", message="The model did not return a usable search decision.")}
+            return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
 
         if action is request_clarification:
             if result:
                 return {"questions": result}
-            return {"questions": [], "outcome": _outcome("failed", message="The model did not return a clarification question.")}
+            return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
         return result
 
     def ask(state: RetrievalState) -> RetrievalState:
@@ -259,14 +260,15 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             await trace_event("analysis.reused", {"postingCount": len(state["jobs"])})
             return {"analysis_error": None}
         if model is None:
-            return {"analysis_error": "The Azure analysis model has not been configured."}
+            return {"analysis_error": public_errors.ANALYSIS_FAILED}
         try:
             writer = get_stream_writer()
             brief, evidence = await analyse_postings(model, state, on_summarizing=lambda: writer({
                 "activity": {"phase": "summarizing", "message": "Writing the market brief."},
             }))
         except AnalysisError as error:
-            return {"analysis_error": str(error)}
+            await trace_event("analysis.error", error)
+            return {"analysis_error": public_errors.ANALYSIS_FAILED}
         result = brief.model_dump(mode="json", by_alias=True, exclude_none=True)
         await trace_event("analysis.result", result)
         return {
@@ -392,7 +394,7 @@ class RetrievalService:
                             for cohort in values.get("cohorts", [])
                         ],
                     }
-                outcome = values.get("outcome") or _outcome("failed", message="The search stopped before completing.")
+                outcome = values.get("outcome") or _outcome("failed", message=public_errors.SEARCH_FAILED)
                 yield "end", {**outcome, "canBroaden": values.get("can_broaden", False)}
         finally:
             self._running.difference_update(locked_threads)

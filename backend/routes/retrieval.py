@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+import logging
 import os
 from typing import Annotated
 from uuid import UUID
@@ -11,11 +12,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel
 
+from backend import public_errors
 from backend.controllers.retrieval_controller import retrieval_controller
 from backend.services.retrieval_service import RetrievalService
 from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore
 from backend.services.sse_service import server_sent_events
 from backend.types.retrieval import NonBlank, RetrievalRequest, StartRetrieval
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/runs")
 _runs: RunService | None = None
@@ -31,12 +35,12 @@ async def run_service(retrieval: Retrieval) -> RunService:
     if _runs is None:
         database_url = os.getenv("DATABASE_URL", "").strip()
         if not database_url:
-            raise HTTPException(503, "Postgres is required to save runs.")
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE)
         _runs = RunService(RunStore(database_url), retrieval)
     try:
         await _runs.prepare()
     except psycopg.Error:
-        raise HTTPException(503, "The run database is unavailable.") from None
+        raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE) from None
     return _runs
 
 
@@ -57,7 +61,7 @@ async def find_run(run_id: UUID, runs: RunService) -> dict:
     try:
         return await runs.get(run_id)
     except RunNotFound:
-        raise HTTPException(404, "Run not found.") from None
+        raise HTTPException(404, public_errors.RUN_NOT_FOUND) from None
 
 
 @router.get("/{run_id}")
@@ -71,8 +75,8 @@ async def answer_run(run_id: UUID, body: Answer, runs: Runs):
     await find_run(run_id, runs)
     try:
         await runs.answer(run_id, body.answer)
-    except RunConflict as error:
-        raise HTTPException(409, str(error)) from None
+    except RunConflict:
+        raise HTTPException(409, public_errors.ACTION_CONFLICT) from None
     return {"id": run_id}
 
 
@@ -81,8 +85,8 @@ async def get_more(run_id: UUID, runs: Runs):
     await find_run(run_id, runs)
     try:
         await runs.more(run_id)
-    except RunConflict as error:
-        raise HTTPException(409, str(error)) from None
+    except RunConflict:
+        raise HTTPException(409, public_errors.ACTION_CONFLICT) from None
     return {"id": run_id}
 
 
@@ -93,9 +97,13 @@ async def run_events(
     last_event_id: Annotated[int, Header()] = 0,
     after: int = 0,
 ) -> AsyncIterator[ServerSentEvent]:
-    async with aclosing(runs.events(run_id, max(last_event_id, after))) as source:
-        async for event in source:
-            yield ServerSentEvent(id=str(event.id), event=event.event, data=event.payload)
+    try:
+        async with aclosing(runs.events(run_id, max(last_event_id, after))) as source:
+            async for event in source:
+                yield ServerSentEvent(id=str(event.id), event=event.event, data=event.payload)
+    except Exception as error:
+        logger.error("Run event stream failed (%s)", type(error).__name__)
+        yield ServerSentEvent(event="end", data={"status": "unavailable", "hasMore": False, "message": public_errors.SERVICE_UNAVAILABLE})
     yield ServerSentEvent(event="stream_end", data={})
 
 
@@ -105,6 +113,10 @@ async def stream_retrieval(
     http_request: Request,
     controller: Annotated[RetrievalService, Depends(retrieval_controller)],
 ) -> AsyncIterator[ServerSentEvent]:
-    async with aclosing(server_sent_events(controller.stream(request, await http_request.json()))) as events:
-        async for event in events:
-            yield event
+    try:
+        async with aclosing(server_sent_events(controller.stream(request, await http_request.json()))) as events:
+            async for event in events:
+                yield event
+    except Exception as error:
+        logger.error("Retrieval stream failed (%s)", type(error).__name__)
+        yield ServerSentEvent(event="end", data={"status": "unavailable", "hasMore": False, "message": public_errors.SERVICE_UNAVAILABLE})

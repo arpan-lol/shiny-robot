@@ -6,7 +6,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from backend.config import POSTING_TARGET
-from backend.services.job_source import JobPage, JobSource, JobSourceError, JobSourceUnavailable
+from backend.public_errors import SOURCE_FAILED, SOURCE_UNAVAILABLE
+from backend.services.job_source import JobPage, JobSource, JobSourceUnavailable
+from backend.services.trace_service import trace_event
 from backend.types.retrieval import Cohort, Job, SourceProgress
 
 
@@ -71,11 +73,13 @@ async def fetch_provider(
         area.update(cursor=page.next_cursor, has_more=page.next_cursor is not None)
         jobs.append((cohort, page))
 
-    def fail(cohort: Cohort, error: Exception) -> None:
+    async def fail(cohort: Cohort, error: Exception) -> None:
         areas[cohort["label"]]["has_more"] = False
-        message = str(error) if isinstance(error, JobSourceError) else "The provider returned an unexpected result."
+        await trace_event("provider.search_failed", {"provider": provider.name, "area": cohort["label"], "error": error})
+        unavailable = isinstance(error, JobSourceUnavailable)
+        message = SOURCE_UNAVAILABLE if unavailable else SOURCE_FAILED
         errors.append(f"{provider.name} · {cohort['label']}: {message}")
-        if isinstance(error, JobSourceUnavailable):
+        if unavailable:
             next_progress["unavailable"] = True
 
     batch_pages = getattr(provider.source, "pages", None)
@@ -85,16 +89,16 @@ async def fetch_provider(
         try:
             for cohort, page in zip(scheduled, await batch_pages(keywords, scheduled), strict=True):
                 accept(cohort, page)
-        except (JobSourceError, TypeError, ValueError) as error:
+        except Exception as error:
             for cohort in scheduled:
-                fail(cohort, error)
+                await fail(cohort, error)
     else:
         for cohort in scheduled:
             count(cohort)
             try:
                 accept(cohort, await provider.source.page(keywords, cohort))
-            except (JobSourceError, TypeError, ValueError) as error:
-                fail(cohort, error)
+            except Exception as error:
+                await fail(cohort, error)
                 if next_progress.get("unavailable"):
                     break
     return ProviderPass(jobs, next_progress, errors)

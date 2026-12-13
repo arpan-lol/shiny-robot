@@ -104,7 +104,7 @@ export async function* streamRun(request: RunRequest, signal: AbortSignal): Asyn
     signal,
   });
 
-  if (!response.ok) throw new Error(`The scout could not start the stream (HTTP ${response.status}).`);
+  if (!response.ok) throw new Error("The service could not start this run. Try again.");
   if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
     throw new Error('The scout did not receive an event stream.');
   }

@@ -272,8 +272,8 @@ export function MarketMap({
     });
     map.current = instance;
 
-    instance.on("error", ({ error }) => {
-      console.warn("Location map could not load a resource.", error.message);
+    instance.on("error", () => {
+      console.warn("Location map could not load a resource.");
       if (active && !instance.isStyleLoaded()) setMapUnavailable(true);
     });
     instance.on("load", () => {

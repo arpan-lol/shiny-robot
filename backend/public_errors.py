@@ -1,0 +1,11 @@
+"""Messages safe to return in HTTP responses and run events."""
+
+INVALID_REQUEST = "Check the information you entered and try again."
+RUN_NOT_FOUND = "This run could not be found."
+ACTION_CONFLICT = "This action is no longer available for this run."
+SERVICE_UNAVAILABLE = "The service is temporarily unavailable. Try again later."
+REQUEST_FAILED = "Something went wrong. Try again."
+SEARCH_FAILED = "The job search could not be completed. Try again."
+ANALYSIS_FAILED = "The analysis could not be completed. Try again."
+SOURCE_FAILED = "This source could not complete the search."
+SOURCE_UNAVAILABLE = "This source is currently unavailable."
