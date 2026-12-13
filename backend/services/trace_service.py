@@ -154,6 +154,8 @@ class TraceStore:
         if isinstance(value, bytes):
             return self._redact(_trace_body(value))
         if isinstance(value, str):
+            # PostgreSQL text and JSONB cannot represent a NUL character.
+            value = value.replace("\x00", "")
             value = _URL_USERINFO.sub(r"\1[REDACTED]@", value)
             value = _SECRET_ASSIGNMENT.sub(r"\g<name>[REDACTED]", value)
             value = _HTTP_AUTH.sub(r"\1 [REDACTED]", value)
