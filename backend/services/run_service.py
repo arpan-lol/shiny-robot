@@ -12,6 +12,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from backend.services.analysis_service import display_role
+from backend.services.employer_feeds import country_name
 from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
@@ -123,7 +125,13 @@ class RunStore:
 
 
 def run_title(role: str | None, locations: list[str]) -> str:
-    return f"{role or 'Hiring request'} in {', '.join(locations)}" if locations else role or "Hiring request"
+    title = display_role(role) if role else "Hiring request"
+    return f"{title} in {', '.join(country_name(location) for location in locations)}" if locations else title
+
+
+def display_run_title(title: str) -> str:
+    role, divider, location = title.rpartition(" in ")
+    return run_title(role, location.split(", ")) if divider else run_title(title, [])
 
 
 class RunService:

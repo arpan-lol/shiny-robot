@@ -24,6 +24,7 @@ from backend.config import (
     MIN_REPEATED_EVIDENCE_POSTINGS,
 )
 from backend.services.model_service import without_transport_retries
+from backend.services.employer_feeds import country_name
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.trace_service import trace_event
@@ -675,28 +676,37 @@ def _run_notes(state: RetrievalState) -> RunNotes:
     )
 
 
+def display_role(role: str) -> str:
+    title = re.split(r"\s+OR\s+", role.lstrip("("), maxsplit=1, flags=re.IGNORECASE)[0].strip(' "“”')
+    if title.islower():
+        title = title.title()
+        title = re.sub(r"\b(?:Ai|Ml|Llm|Nlp|Ui|Ux|Sql)\b", lambda match: match[0].upper(), title)
+    return title
+
+
 def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: list[ReportFinding], salary: SalaryBrief) -> str:
-    scope = ", ".join(notes.markets)
-    scope_summary = f"The search for {role} in {scope}"
-    if role.casefold() != notes.keywords.casefold():
-        scope_summary += f" used the keywords “{notes.keywords}” and"
-    sentences = [f"{scope_summary} retrieved {_postings(notes.posting_count)}."]
+    skill_names = {"rag": "Retrieval-augmented generation (RAG)", "llms": "Large language models (LLMs)"}
+    scope = ", ".join(country_name(market) for market in notes.markets)
+    where = f" in {scope}" if scope else ""
+    sentences = [f"We reviewed {_postings(notes.posting_count)} for {display_role(role)} roles{where}."]
     for label, findings in (("skill", skills), ("hiring pattern", patterns)):
         if not findings:
             continue
-        leader, *tied = _leading_findings(findings)
-        count = _postings(len(leader.evidence))
-        if tied:
-            leader_label = f"{leader.label} and {len(tied)} other {'finding' if len(tied) == 1 else 'findings'}"
-            sentences.append(f"{leader_label} tied for the most cited {label} at {count} each.")
+        leaders = _leading_findings(findings)
+        names = [skill_names.get(item.label.casefold(), item.label) for item in leaders]
+        count = _postings(len(leaders[0].evidence))
+        if len(leaders) > 1:
+            joined_names = ", ".join(names[:-1]) + f" and {names[-1]}"
+            sentences.append(f"{joined_names} were the most common {label}s in the sample, each appearing in {count}.")
         else:
-            sentences.append(f"{leader.label} was the most cited {label}, supported by {count}.")
-    if not (skills and patterns):
-        if salary.groups:
-            periods = ", ".join(f"{group.currency} per {group.period}" for group in salary.groups)
-            sentences.append(f"Comparable advertised base pay was available for {periods}.")
-        elif not (skills or patterns):
-            sentences.append("The available posting text yielded no verified skills, hiring patterns or comparable pay.")
+            sentences.append(f"{names[0]} was the most common {label}, appearing in {count}.")
+    if salary.groups:
+        ranges = ", ".join(_pay_band(group) for group in salary.groups)
+        sentences.append(f"Comparable postings advertised base pay of {ranges}.")
+    elif salary.disclosure and salary.disclosure.reviewed_posting_count:
+        reported = salary.disclosure.disclosed_posting_count
+        reviewed = salary.disclosure.reviewed_posting_count
+        sentences.append(f"{reported} of {reviewed} reviewed postings listed base pay. The sample did not support a comparable pay range.")
     return " ".join(sentences)
 
 
@@ -776,10 +786,6 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         count = demand.employer_count
         employers = f"{count} identifiable {'employer' if count == 1 else 'employers'}"
         sections.extend(("## Observed demand", f"{_postings(demand.posting_count)} and {employers} in the retrieved sample."))
-        if demand.top_employers:
-            sections.append("### Employers by posting count")
-            sections.extend(f"- {_markdown_text(employer.name)} · {_postings(employer.posting_count)}"
-                            for employer in demand.top_employers)
         if demand.dated_posting_count is not None and demand.unknown_date_count is not None:
             sections.append("### Posting dates")
             if demand.earliest_posted_at and demand.latest_posted_at:
@@ -793,23 +799,38 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         sections.extend(source(evidence) for evidence in outlook.evidence)
     else:
         sections.extend(("## Hiring difficulty", _markdown_text(brief.hiring_difficulty.message)))
-    if notes := brief.run_notes:
-        sections.extend((
-            "## Run notes",
-            f"Analysed {_postings(notes.posting_count)} for **{_markdown_text(notes.keywords)}** "
-            f"in {_markdown_text(', '.join(notes.markets))}.",
-            "### Clarifications",
-        ))
-        if not notes.clarifications:
-            sections.append("No clarifications were needed.")
-        for item in notes.clarifications:
-            sections.extend(f"- {_markdown_text(question)}" for question in item.questions)
-            sections.append(f"**Answer**\n\n{_markdown_text(item.answer)}")
-        sections.append("### Assumptions and scope")
-        sections.extend(f"- {_markdown_text(assumption)}" for assumption in notes.assumptions)
-    if brief.broader_keywords:
-        sections.extend(("## Suggested broader search", _markdown_text(brief.broader_keywords)))
     return "\n\n".join(sections) + "\n"
+
+
+def public_analysis(payload: dict, role: str | None = None) -> dict:
+    public = {
+        key: value for key, value in payload.items()
+        if key not in {"runNotes", "broaderKeywords", "moreEvidenceReason"}
+    }
+    # Earlier runs stored the search expression inside the shareable prose.
+    summary = public.get("brief", "")
+    if summary.startswith("The search for ") and (notes := payload.get("runNotes")):
+        try:
+            report = AnalysisBrief.model_validate(payload)
+        except ValidationError:
+            markets = ", ".join(country_name(market) for market in notes.get("markets", []))
+            location = f" in {markets}" if markets else ""
+            summary = f"We reviewed {_postings(notes['postingCount'])} for {display_role(role or notes['keywords'])} roles{location}."
+        else:
+            if report.run_notes is not None:
+                summary = _summary(role or report.run_notes.keywords, report.run_notes, report.skills,
+                                   report.hiring_patterns, report.salary)
+        public["brief"] = summary
+    markdown = public.get("markdown")
+    if markdown:
+        intro, separator, rest = markdown.partition("## Summary\n\n")
+        if separator:
+            _, next_section, remaining = rest.partition("\n\n## ")
+            markdown = intro + separator + _markdown_text(summary) + next_section + remaining
+        markdown = re.sub(r"(?ms)^### Employers by posting count\n.*?(?=^#{2,3} |\Z)", "", markdown)
+        markdown = re.sub(r"(?m)^## Run notes\n[\s\S]*\Z", "", markdown)
+        public["markdown"] = markdown.rstrip() + "\n"
+    return public
 
 
 async def analyse_postings(

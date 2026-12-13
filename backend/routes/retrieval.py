@@ -13,8 +13,9 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from backend import public_errors
 from backend.controllers.retrieval_controller import SOURCE_LABELS, retrieval_controller
+from backend.services.analysis_service import public_analysis
 from backend.services.retrieval_service import RetrievalService
-from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore
+from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore, display_run_title
 from backend.services.sse_service import server_sent_events
 from backend.types.retrieval import ClarificationAnswer, RetrievalRequest, StartRetrieval
 
@@ -51,7 +52,7 @@ async def start_run(request: StartRetrieval, runs: Runs):
 
 @router.get("")
 async def list_runs(runs: Runs):
-    return await runs.list_runs()
+    return [{**run, "title": display_run_title(run["title"])} for run in await runs.list_runs()]
 
 
 @router.get("/sources")
@@ -73,7 +74,8 @@ async def find_run(run_id: UUID, runs: RunService) -> dict:
 @router.get("/{run_id}")
 async def get_run(run_id: UUID, runs: Runs):
     row = await find_run(run_id, runs)
-    return {key: value for key, value in row.items() if key != "intake"}
+    public = {key: value for key, value in row.items() if key != "intake"}
+    return {**public, "title": display_run_title(row["title"])}
 
 
 @router.post("/{run_id}/answer", status_code=202)
@@ -108,7 +110,13 @@ async def run_events(
     try:
         async with aclosing(runs.events(run_id, max(last_event_id, after))) as source:
             async for event in source:
-                yield ServerSentEvent(id=str(event.id), event=event.event, data=event.payload)
+                payload = event.payload
+                if event.event == "market":
+                    payload = {**payload, "title": display_run_title(payload["title"])}
+                elif event.event == "analysis":
+                    role, _, _ = known_run["title"].partition(" in ")
+                    payload = public_analysis(payload, role=role)
+                yield ServerSentEvent(id=str(event.id), event=event.event, data=payload)
     except Exception as error:
         logger.error("Run event stream failed (%s)", type(error).__name__)
         yield ServerSentEvent(event="end", data={"status": "unavailable", "hasMore": False, "message": public_errors.SERVICE_UNAVAILABLE})

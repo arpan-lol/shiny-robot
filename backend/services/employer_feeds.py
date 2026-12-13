@@ -50,6 +50,12 @@ def country_code(value: str | None) -> str | None:
     return _country_codes_by_name().get(value.strip().casefold(), value)
 
 
+def country_name(value: str) -> str:
+    place, separator, code = value.rpartition(", ")
+    names = _registry()["geography"]["countries"]
+    return place + separator + names.get(code, code) if code.isupper() else value
+
+
 class _TextParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
