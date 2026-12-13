@@ -4,12 +4,15 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from datetime import datetime
 from html import escape
 from statistics import quantiles
 from urllib.parse import quote as url_quote
 
+import ijson
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk
 from langchain_core.tools import tool
 from openai import APIConnectionError
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
@@ -189,20 +192,38 @@ def _confidence(job_ids: Iterable[str], jobs: dict[str, dict]) -> EvidenceConfid
     return "Medium"
 
 
+_SKILL_ALIASES = {"sql": "SQL", "structured query language": "SQL"}
+
+
+def _skill_label(label: str) -> str:
+    return _SKILL_ALIASES.get(" ".join(label.casefold().split()), label)
+
+
+def _supports_finding(label: str, evidence: JobEvidence, jobs: dict[str, dict], *, literal_label: bool) -> bool:
+    if evidence.job_id not in jobs:
+        return False
+    if not literal_label or not _matches_source(evidence, jobs):
+        return True
+    label = _skill_label(label)
+    term = " ".join(label.casefold().split())
+    terms = [alias for alias, canonical in _SKILL_ALIASES.items() if canonical == label] or [term]
+    quote = " ".join(evidence.quote.casefold().split())
+    return any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", quote) for term in terms)
+
+
 def _findings(
     findings: list[Finding], jobs: dict[str, dict], *, literal_label: bool = False
 ) -> list[ReportFinding]:
     labels: dict[str, str] = {}
     evidence_by_label: dict[str, dict[str, JobEvidence]] = defaultdict(dict)
     for finding in findings:
-        key = " ".join(finding.label.casefold().split())
-        labels.setdefault(key, finding.label)
+        label = _skill_label(finding.label) if literal_label else finding.label
+        key = " ".join(label.casefold().split())
+        labels.setdefault(key, label)
         for evidence in finding.evidence:
-            if evidence.job_id not in jobs:
+            if not _supports_finding(finding.label, evidence, jobs, literal_label=literal_label):
                 continue
             matches = _matches_source(evidence, jobs)
-            if matches and literal_label and not re.search(rf"(?<!\w){re.escape(key)}(?!\w)", " ".join(evidence.quote.casefold().split())):
-                continue
             previous = evidence_by_label[key].setdefault(evidence.job_id, evidence)
             if matches and not _matches_source(previous, jobs):
                 evidence_by_label[key][evidence.job_id] = evidence
@@ -376,8 +397,39 @@ def _split_description(description: str) -> tuple[str, str] | None:
     return description[:midpoint], description[midpoint:]
 
 
+async def _stream_extraction(bound, messages, on_item: Callable[[object], None]):
+    items = ijson.sendable_list()
+    parser = ijson.items_coro(items, "skills.item")
+    decision = None
+    parsing = True
+    try:
+        async for chunk in bound.astream(messages):
+            decision = chunk if decision is None else decision + chunk
+            if not parsing or not isinstance(chunk, AIMessageChunk):
+                continue
+            for call in chunk.tool_call_chunks:
+                if fragment := call.get("args"):
+                    try:
+                        parser.send(fragment.encode("utf-8"))
+                    except ijson.JSONError:
+                        parsing = False
+                    for item in items:
+                        on_item(item)
+                    items.clear()
+    finally:
+        with suppress(ijson.JSONError):
+            parser.close()
+    if decision is None:
+        raise AnalysisError("The extraction stream ended without a response.")
+    await trace_event("azure.stream.completed", {
+        "usage": decision.usage_metadata, "metadata": decision.response_metadata,
+    })
+    return decision
+
+
 async def _extract(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
+    on_skills: Callable[[list[Finding]], None] | None = None,
 ) -> list[Extraction]:
     batch = {f"j{index}": job for index, job in enumerate(jobs)}
     postings = [
@@ -392,10 +444,23 @@ async def _extract(
     }
     messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     await trace_event("analysis.input", payload)
+
+    def publish_item(item: object) -> None:
+        try:
+            finding = FindingArguments.model_validate(item)
+        except ValidationError:
+            return
+        if on_skills is not None:
+            on_skills(_verify_findings([finding], batch))
+
     try:
-        decision = await model.bind_tools(
+        bound = model.bind_tools(
             [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
-        ).ainvoke(messages)
+        )
+        decision = (
+            await _stream_extraction(bound, messages, publish_item) if on_skills is not None
+            else await bound.ainvoke(messages)
+        )
     except Exception as error:
         await trace_event("analysis.error", error)
         if not _context_limit(error):
@@ -411,7 +476,11 @@ async def _extract(
                 if call["name"] != record_evidence.name:
                     raise ValueError("Unexpected analysis tool")
                 await trace_event("tool.call", call)
-                args = ExtractionArguments.model_validate(call["args"])
+                if isinstance(decision, AIMessageChunk):
+                    (arguments,) = decision.tool_call_chunks
+                    args = ExtractionArguments.model_validate_json(arguments["args"])
+                else:
+                    args = ExtractionArguments.model_validate(call["args"])
                 result = _verify_extraction(args, batch)
                 result.search_keywords = context["keywords"]
                 if not payload["batch_covers_sample"]:
@@ -425,6 +494,8 @@ async def _extract(
                 await trace_event("analysis.error", error)
                 raise AnalysisError("The model did not return usable posting evidence.") from error
             await trace_event("tool.result", result)
+            if on_skills is not None:
+                on_skills(result.skills)
             return [result]
 
     if not jobs:
@@ -437,21 +508,22 @@ async def _extract(
         results = []
         for description in sections:
             results.extend(await _extract_available(
-                model, [{**job, "description": description}], context, partial_description=True,
+                model, [{**job, "description": description}], context, partial_description=True, on_skills=on_skills,
             ))
         return results
     midpoint = len(jobs) // 2
     return [
-        *await _extract_available(model, jobs[:midpoint], context),
-        *await _extract_available(model, jobs[midpoint:], context),
+        *await _extract_available(model, jobs[:midpoint], context, on_skills=on_skills),
+        *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills),
     ]
 
 
 async def _extract_available(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
+    on_skills: Callable[[list[Finding]], None] | None = None,
 ) -> list[Extraction]:
     try:
-        return await _extract(model, jobs, context, partial_description=partial_description)
+        return await _extract(model, jobs, context, partial_description=partial_description, on_skills=on_skills)
     except AnalysisError as error:
         failed = [job["id"] for job in jobs]
         await trace_event("analysis.incomplete", {"postingIds": failed, "error": error})
@@ -742,11 +814,34 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
 
 async def analyse_postings(
     model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
+    on_skill_event: Callable[[str, dict], None] | None = None,
 ) -> tuple[AnalysisBrief, list[dict]]:
     jobs = state["jobs"]
     analysed_ids = set(state.get("analysed_job_ids", []))
     postings = [job for job_id, job in jobs.items() if job_id not in analysed_ids]
     previous = [Extraction.model_validate(item) for item in state.get("extracted_evidence", [])]
+    skill_postings: dict[str, dict[str, None]] = defaultdict(dict)
+
+    def publish_skills(findings: list[Finding], *, seed: bool = False) -> None:
+        for finding in findings:
+            label = _skill_label(finding.label)
+            key = " ".join(label.casefold().split())
+            for evidence in finding.evidence:
+                if not _supports_finding(finding.label, evidence, jobs, literal_label=True):
+                    continue
+                citations = skill_postings[key]
+                if evidence.job_id in citations:
+                    continue
+                citations[evidence.job_id] = None
+                if on_skill_event is not None and not seed:
+                    on_skill_event("skill", {
+                        "key": key, "label": label, "jobId": next(iter(citations)), "postingCount": len(citations),
+                    })
+
+    if on_skill_event is not None:
+        for extraction in previous:
+            publish_skills(extraction.skills, seed=True)
+    on_skills = publish_skills if on_skill_event is not None else None
     context = {
         "keywords": state["search_keywords"],
         "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
@@ -768,7 +863,9 @@ async def analyse_postings(
     }
     new_extractions = []
     for offset in range(0, len(postings), ANALYSIS_BATCH_SIZE):
-        new_extractions.extend(await _extract_available(model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context))
+        new_extractions.extend(await _extract_available(
+            model, postings[offset:offset + ANALYSIS_BATCH_SIZE], context, on_skills=on_skills,
+        ))
     last_assessed_keywords = previous[-1].search_keywords if previous else None
     if not jobs and context["can_broaden"] and last_assessed_keywords != context["keywords"]:
         new_extractions.extend(await _extract_available(model, [], context))
@@ -777,6 +874,12 @@ async def analyse_postings(
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, literal_label=True)
+    if on_skill_event is not None:
+        on_skill_event("skills", {"skills": [
+            {"key": " ".join(finding.label.casefold().split()), "label": finding.label,
+             "jobId": finding.evidence[0].job_id, "postingCount": len(finding.evidence)}
+            for finding in skills
+        ]})
     patterns = _findings([finding for result in extractions for finding in result.hiring_patterns], jobs)
     failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids}
     salary = _salary(

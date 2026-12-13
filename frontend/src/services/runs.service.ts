@@ -9,6 +9,8 @@ export type RunStreamEvent =
   | { type: 'activity'; data: RunActivity }
   | { type: 'market'; data: { title: string } }
   | { type: 'job'; data: JobPosting & { logo?: string | null } }
+  | { type: 'skill'; data: { key: string; label: string; postingCount: number; jobId: string } }
+  | { type: 'skills'; data: { skills: { key: string; label: string; postingCount: number; jobId: string }[] } }
   | { type: 'analysis'; data: MarketAnalysis }
   | { type: 'questions'; data: { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] } }
   | { type: 'end'; data: { status: string; hasMore: boolean; message?: string } };

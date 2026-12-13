@@ -34,7 +34,8 @@ async def _trace_azure_response(response: Response) -> None:
         await trace_event("azure.response", {
             "status": response.status_code,
             "headers": dict(response.headers),
-            "body": await response.aread(),
+            # Reading the whole SSE response here would prevent live delivery.
+            "body": None if "text/event-stream" in response.headers.get("content-type", "") else await response.aread(),
         })
 
 

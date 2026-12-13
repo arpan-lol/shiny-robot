@@ -108,6 +108,11 @@
 .employer-mark { display: inline-grid; width: 2.15rem; aspect-ratio: 1; flex: 0 0 auto; place-items: center; overflow: hidden; border: 1px solid #dce3ef; border-radius: .68rem; background: #f1f4fa; color: #41516e; font-size: .72rem; font-weight: 700; }
 .employer-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .run-postings-empty, .run-history-empty { padding: 1rem 0; color: var(--run-muted); font-size: .9rem; }
+.skill-badges { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: 0 0 .25rem; list-style: none; }
+.skill-badge { display: inline-flex; min-height: 2rem; align-items: center; gap: .4rem; padding: .28rem .55rem .28rem .35rem; border: 1px solid #d9dfeb; border-radius: .45rem; background: var(--run-paper); color: var(--run-ink); font-size: .8rem; font-weight: 560; line-height: 1.25; animation: queue-arrive var(--queue-motion-ms) ease-out both; }
+.skill-badge img, .skill-badge-fallback { display: inline-grid; width: 1.2rem; height: 1.2rem; flex: 0 0 auto; place-items: center; border-radius: .25rem; object-fit: contain; background: #f1f4fa; color: #46536c; font-size: .55rem; font-weight: 700; }
+.skill-badge strong { color: var(--run-blue); font-weight: 700; }
+.skill-badge > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 
 .posting-dialog { position: fixed; inset: 50% auto auto 50%; width: min(74rem, calc(100vw - 2rem)); max-width: none; max-height: min(88svh, 56rem); margin: 0; padding: 0; overflow: auto; border: 1px solid #dce3ef; border-radius: 1.1rem; background: #fff; transform: translate(-50%, -50%); }
 .posting-dialog::backdrop { background: rgba(14, 24, 43, .38); backdrop-filter: blur(4px); }

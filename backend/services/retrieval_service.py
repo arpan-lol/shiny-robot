@@ -315,9 +315,13 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             return {"analysis_error": public_errors.ANALYSIS_FAILED}
         try:
             writer = get_stream_writer()
-            brief, evidence = await analyse_postings(model, state, on_summarizing=lambda: writer({
-                "activity": {"phase": "summarizing", "message": "Writing the market brief."},
-            }))
+            brief, evidence = await analyse_postings(
+                model, state,
+                on_summarizing=lambda: writer({
+                    "activity": {"phase": "summarizing", "message": "Writing the market brief."},
+                }),
+                on_skill_event=lambda name, payload: writer({name: payload}),
+            )
         except AnalysisError as error:
             await trace_event("analysis.error", error)
             return {"analysis_error": public_errors.ANALYSIS_FAILED}
@@ -426,6 +430,10 @@ class RetrievalService:
                     if chunk["type"] == "custom":
                         if activity := chunk["data"].get("activity"):
                             yield "activity", activity
+                        elif "skill" in chunk["data"]:
+                            yield "skill", chunk["data"]["skill"]
+                        elif "skills" in chunk["data"]:
+                            yield "skills", chunk["data"]["skills"]
                         else:
                             yield "job", chunk["data"]
                     else:

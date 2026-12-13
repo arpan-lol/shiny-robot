@@ -20,6 +20,7 @@ export type RunActivity = {
   message: string;
   at: string;
 };
+export type RunSkill = { key: string; label: string; postingCount: number; jobId: string };
 export type ClarificationField = { id: string; label: string; type: 'text' | 'select'; options: string[] };
 export type Clarification = { questions: string[]; fields?: ClarificationField[] };
 
@@ -30,6 +31,7 @@ export type RunDetailData = {
   createdAt: string;
   status: RunActivity['phase'];
   postings: RunPosting[];
+  skills: RunSkill[];
   activities: RunActivity[];
   analysis?: MarketAnalysis | null;
   questions?: Clarification;
@@ -55,6 +57,15 @@ function EmployerMark({ posting }: { posting: RunPosting }) {
   return <span className="employer-mark" aria-hidden="true">
     {posting.logoUrl && !failed ? <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} /> : initials(posting.employer)}
   </span>;
+}
+
+function SkillBadge({ skill, logoUrl }: { skill: RunSkill; logoUrl?: string | null }) {
+  const [failed, setFailed] = useState(false);
+  return <li className="skill-badge" key={skill.key}>
+    {logoUrl && !failed ? <img src={logoUrl} alt="" aria-hidden="true" onError={() => setFailed(true)} /> : <span className="skill-badge-fallback" aria-hidden="true">{initials(skill.label)}</span>}
+    {skill.postingCount > 1 && <strong>{skill.postingCount}</strong>}
+    <span>{skill.label}</span>
+  </li>;
 }
 
 type PostingHighlights = { quotes: Map<string, Set<string>>; skills: RegExp | null };
@@ -389,6 +400,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
         </button>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelectedId(null); setGridOpen(true); }} aria-label={`Open all ${visiblePostings.length} matching roles`}>+{overflowCount}</button>}
       </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
+      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} logoUrl={run.postings.find(({ id }) => id === skill.jobId)?.logoUrl} />)}</ul>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={setSelectedId} />}

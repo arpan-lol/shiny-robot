@@ -101,6 +101,27 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
           return { ...current, postings: exists ? current.postings.map((item) => item.id === posting.id ? posting : item) : [posting, ...current.postings] };
         });
       });
+      listen('skill', (data) => {
+        const skill = data as RunDetailData['skills'][number];
+        update((current) => {
+          const index = current.skills.findIndex(({ key }) => key === skill.key);
+          if (index < 0) return { ...current, skills: [...current.skills, skill] };
+          const existing = current.skills[index];
+          const next = [...current.skills];
+          next[index] = { ...skill, jobId: existing.jobId };
+          return { ...current, skills: next };
+        });
+      });
+      listen('skills', (data) => update((current) => {
+        const incoming = (data as { skills: RunDetailData['skills'] }).skills;
+        const byKey = new Map(incoming.map((skill) => [skill.key, skill]));
+        const skills = current.skills.flatMap(({ key }) => {
+          const skill = byKey.get(key);
+          byKey.delete(key);
+          return skill ? [skill] : [];
+        });
+        return { ...current, skills: [...skills, ...byKey.values()] };
+      }));
       listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'] })));
       listen('questions', (data) => {
         const payload = data as { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
@@ -120,7 +141,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     getRun(runId).then((record) => {
       if (disposed) return;
       setReplaying(['completed', 'failed', 'interrupted', 'awaiting_answer'].includes(record.status));
-      setRun({ ...record, postings: [], activities: [], analysis: null });
+      setRun({ ...record, postings: [], skills: [], activities: [], analysis: null });
       setLoadingError('');
       openStream();
     }).catch((error: unknown) => {
