@@ -242,6 +242,7 @@ class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
+    reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank
     consultant_brief: ConsultantBrief | None = Field(default=None, alias="consultantBrief")
     skills: list[ReportFinding]

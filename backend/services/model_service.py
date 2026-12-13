@@ -1,6 +1,7 @@
 """Configure the existing Azure investigation model for tool-selected search."""
 
 import os
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from httpx2 import AsyncClient, Request, Response
@@ -10,6 +11,9 @@ from openai import DefaultAsyncHttpxClient
 from pydantic import SecretStr
 
 from backend.services.trace_service import trace_event, trace_is_active
+
+
+azure_response_headers: ContextVar[dict[str, str] | None] = ContextVar("azure_response_headers", default=None)
 
 
 def without_transport_retries(model: BaseChatModel) -> BaseChatModel:
@@ -30,6 +34,13 @@ async def _trace_azure_request(request: Request) -> None:
 
 
 async def _trace_azure_response(response: Response) -> None:
+    if (headers := azure_response_headers.get()) is not None:
+        headers.clear()
+        headers.update({
+            name: response.headers[name]
+            for name in ("retry-after", "retry-after-ms", "x-ratelimit-reset-tokens")
+            if name in response.headers
+        })
     if trace_is_active():
         await trace_event("azure.response", {
             "status": response.status_code,

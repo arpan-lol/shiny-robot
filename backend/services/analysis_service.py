@@ -1,13 +1,16 @@
 """Extract and verify evidence from the current retrieval snapshot."""
 
+import asyncio
 import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from itertools import combinations
+from random import random
 from statistics import quantiles
 from urllib.parse import quote as url_quote
 
@@ -16,6 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk
 from langchain_core.tools import tool
 from openai import APIConnectionError
+from openai._constants import INITIAL_RETRY_DELAY, MAX_RETRY_DELAY
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
 
 from backend.config import (
@@ -24,7 +28,7 @@ from backend.config import (
     MIN_CORROBORATING_EMPLOYERS,
     MIN_REPEATED_EVIDENCE_POSTINGS,
 )
-from backend.services.model_service import without_transport_retries
+from backend.services.model_service import azure_response_headers, without_transport_retries
 from backend.services.employer_feeds import country_name
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
@@ -58,11 +62,20 @@ class AnalysisError(Exception):
     """An analysis failure with a message safe to display."""
 
 
+class AnalysisUnavailable(AnalysisError):
+    """The deployment cannot process this run until its configuration changes."""
+
+
 def _clean_outlook_reason(reason: str) -> str:
     return re.sub(r"(?i)\bthis assessment is limited to the retrieved sample[.!]?", "", reason).strip()
 
 
-MAX_OUTLOOK_RETRIES = 2
+MAX_MODEL_RETRIES = 2  # Existing outlook/SDK retry allowance, shared with extraction.
+
+
+@dataclass
+class BatchSize:
+    preferred: int = ANALYSIS_BATCH_SIZE
 
 
 class PayObservation(JobEvidence):
@@ -305,8 +318,42 @@ def _distribution(values: Iterable[float]) -> SalaryDistribution:
     return SalaryDistribution(median=median, q1=lower, q3=upper)
 
 
-def _context_limit(error: Exception) -> bool:
-    return getattr(error, "code", None) in {"context_length_exceeded", "max_output_tokens"}
+def _failure_kind(error: Exception) -> str:
+    code = getattr(error, "code", None)
+    if not code and isinstance(error, ValueError):
+        match = re.match(r"(?:ResponseError\(code=['\"])?([a-z][a-z0-9_]+)(?:['\"]|:)", str(error))
+        code = match[1] if match else None
+    status = getattr(error, "status_code", None) or 0
+    if code in {"context_length_exceeded", "max_output_tokens"} or type(error).__name__ in {
+        "ContextOverflowError", "OpenAIContextOverflowError", "OpenAIAPIContextOverflowError",
+    }:
+        return "context"
+    if code in {"insufficient_quota", "billing_hard_limit_reached", "api_key_spend_limit_exceeded",
+                "organization_usage_limit_exceeded", "project_spend_limit_exceeded", "credit_balance_exhausted"}:
+        return "billing"
+    if status in {401, 403, 404}:
+        return "configuration"
+    if status == 429 or code in {"rate_limit_exceeded", "rate_limit_error", "slow_down"}:
+        return "rate"
+    if isinstance(error, APIConnectionError) or status in {408, 409} or status >= 500 or code in {
+        "server_error", "internal_error", "server_is_overloaded", "request_timeout", "connection_failed",
+    }:
+        return "transient"
+    return "permanent"
+
+
+async def _wait_for_retry(error: Exception | None, retries_used: int, *, rate_limited: bool = False) -> None:
+    headers = getattr(getattr(error, "response", None), "headers", None) or azure_response_headers.get() or {}
+    for name, divisor in (("retry-after-ms", 1000), ("retry-after", 1), ("x-ratelimit-reset-tokens", 1)):
+        if name == "x-ratelimit-reset-tokens" and not rate_limited:
+            continue
+        with suppress(TypeError, ValueError):
+            seconds = float(headers.get(name)) / divisor
+            if 0 < seconds < float("inf"):
+                await asyncio.sleep(seconds)
+                return
+    # Use the installed SDK's backoff bounds when the server gives no positive delay.
+    await asyncio.sleep(min(INITIAL_RETRY_DELAY * 2 ** retries_used, MAX_RETRY_DELAY) * (1 - random() / 4))
 
 
 def _resolve_citation(evidence: JobEvidence, batch: dict[str, dict]) -> bool:
@@ -437,6 +484,7 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object], None])
 async def _extract(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
     on_skills: Callable[[list[Finding]], None] | None = None,
+    quota_retries: int = 0, batch_size: BatchSize | None = None,
 ) -> list[Extraction]:
     batch = {f"j{index}": job for index, job in enumerate(jobs)}
     postings = [
@@ -460,24 +508,49 @@ async def _extract(
         if on_skills is not None:
             on_skills(_verify_findings([finding], batch))
 
-    try:
-        bound = model.bind_tools(
-            [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
-        )
-        decision = (
-            await _stream_extraction(bound, messages, publish_item) if on_skills is not None
-            else await bound.ainvoke(messages)
-        )
-    except Exception as error:
-        await trace_event("analysis.error", error)
-        if not _context_limit(error):
-            if getattr(error, "status_code", None) in {401, 403, 404}:
-                raise AnalysisError("Azure rejected the configured analysis model or credentials.") from error
-            raise AnalysisError("The analysis request to Azure failed.") from error
-    else:
+    bound = model.bind_tools(
+        [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
+    )
+    split_reason = "context"
+    for attempt in range(MAX_MODEL_RETRIES + 1):
+        azure_response_headers.set({})
+        try:
+            decision = (
+                await _stream_extraction(bound, messages, publish_item) if on_skills is not None
+                else await bound.ainvoke(messages)
+            )
+        except Exception as error:
+            kind = _failure_kind(error)
+            await trace_event("analysis.error", {"kind": kind, "postings": len(batch), "error": error})
+            if kind == "context":
+                break
+            if kind == "rate" and quota_retries < MAX_MODEL_RETRIES:
+                await _wait_for_retry(error, quota_retries, rate_limited=True)
+                quota_retries += 1
+                if len(jobs) > 1:
+                    split_reason = "rate"
+                    break
+                if attempt < MAX_MODEL_RETRIES:
+                    continue
+            if (kind == "transient" or isinstance(error, AnalysisError)) and attempt < MAX_MODEL_RETRIES:
+                await _wait_for_retry(error, attempt)
+                continue
+            message = {
+                "configuration": "Azure rejected the configured analysis model or credentials.",
+                "billing": "Azure reported that the model has no available billing quota.",
+                "rate": "Azure's token or request limit prevented analysis.",
+            }.get(kind, "The analysis request to Azure failed.")
+            if kind in {"configuration", "billing"}:
+                raise AnalysisUnavailable(message) from error
+            raise AnalysisError(message) from error
         await trace_event("agent.decision", decision)
         response = decision.response_metadata
-        if "length" not in {response.get("finish_reason"), response.get("normalized_finish_reason")}:
+        reasons = {response.get("finish_reason"), response.get("normalized_finish_reason")}
+        if reasons & {"length", "max_output_tokens", "context_length_exceeded"}:
+            break
+        if reasons & {"content_filter", "refusal"}:
+            raise AnalysisError("Azure filtered the posting analysis response.")
+        else:
             try:
                 (call,) = decision.tool_calls
                 if call["name"] != record_evidence.name:
@@ -500,12 +573,15 @@ async def _extract(
                     result.more_evidence_reason = None
             except (AttributeError, KeyError, ValidationError, ValueError) as error:
                 await trace_event("analysis.error", error)
+                if attempt < MAX_MODEL_RETRIES:
+                    continue
                 raise AnalysisError("The model did not return usable posting evidence.") from error
             await trace_event("tool.result", result)
             if on_skills is not None:
                 on_skills(result.skills)
             return [result]
 
+    await trace_event("analysis.retry_smaller", {"reason": split_reason, "postingCount": len(jobs)})
     if not jobs:
         raise AnalysisError("The configured model could not assess whether to broaden the empty search.")
     if len(jobs) == 1:
@@ -517,9 +593,12 @@ async def _extract(
         for description in sections:
             results.extend(await _extract_available(
                 model, [{**job, "description": description}], context, partial_description=True, on_skills=on_skills,
+                quota_retries=quota_retries,
             ))
         return results
     midpoint = len(jobs) // 2
+    if batch_size is not None:
+        batch_size.preferred = min(batch_size.preferred, midpoint)
     left_context = {
         **context,
         "already_fetched_waiting_after_batch": context.get("already_fetched_waiting_after_batch", 0) + len(jobs) - midpoint,
@@ -527,14 +606,17 @@ async def _extract(
         "can_broaden": False,
     }
     return [
-        *await _extract_available(model, jobs[:midpoint], left_context, on_skills=on_skills),
-        *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills),
+        *await _extract_available(model, jobs[:midpoint], left_context, on_skills=on_skills,
+                                  quota_retries=quota_retries, batch_size=batch_size),
+        *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills,
+                                  quota_retries=quota_retries, batch_size=batch_size),
     ]
 
 
 async def _extract_available(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
     on_skills: Callable[[list[Finding]], None] | None = None,
+    quota_retries: int = 0, batch_size: BatchSize | None = None,
 ) -> list[Extraction]:
     completed_skills: list[Finding] = []
 
@@ -546,8 +628,10 @@ async def _extract_available(
     try:
         return await _extract(
             model, jobs, context, partial_description=partial_description,
-            on_skills=collect_skills if on_skills is not None else None,
+            on_skills=collect_skills if on_skills is not None else None, quota_retries=quota_retries, batch_size=batch_size,
         )
+    except AnalysisUnavailable:
+        raise
     except AnalysisError as error:
         failed = [job["id"] for job in jobs]
         await trace_event("analysis.incomplete", {"postingIds": failed, "error": error})
@@ -562,7 +646,6 @@ async def _assess_outlook(
     salary: SalaryBrief, jobs: dict[str, dict],
 ) -> HiringOutlook | None:
     signals = []
-    supplied = set()
     for group_name, findings in (("skills", skills), ("hiring patterns", patterns), ("advertised pay", salary.groups)):
         for finding in findings:
             exact = [item for item in finding.evidence if _matches_source(item, jobs)]
@@ -576,7 +659,6 @@ async def _assess_outlook(
                 "verifiedPostingCount": len(exact),
                 "example": example.model_dump(),
             })
-            supplied.add((example.job_id, example.quote))
     if not signals:
         return None
 
@@ -587,27 +669,35 @@ async def _assess_outlook(
         "employer_count": len(_employer_names(jobs.values())),
         "signals": signals,
     }
-    await trace_event("outlook.input", payload)
     model = without_transport_retries(model)
-    messages = [("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
-    for attempt in range(1, MAX_OUTLOOK_RETRIES + 2):
+    for attempt in range(MAX_MODEL_RETRIES + 1):
+        await trace_event("outlook.input", payload)
+        messages = [("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
+        azure_response_headers.set({})
         try:
             decision = await model.bind_tools(
                 [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
             ).ainvoke(messages)
         except Exception as error:
             await trace_event("outlook.error", {"attempt": attempt, "error": error})
-            status = getattr(error, "status_code", 0) or 0
-            if getattr(error, "code", None) in {"insufficient_quota", "billing_hard_limit_reached"}:
+            kind = _failure_kind(error)
+            if kind not in {"rate", "transient", "context"} or attempt == MAX_MODEL_RETRIES:
                 break
-            if not (isinstance(error, APIConnectionError) or status in {408, 409, 429} or status >= 500):
+            if kind in {"rate", "context"} and len(payload["signals"]) > 1:
+                payload = {**payload, "signals": payload["signals"][::2]}
+            elif kind == "context":
                 break
+            if kind != "context":
+                await _wait_for_retry(error, attempt, rate_limited=kind == "rate")
             continue
         try:
+            if decision.response_metadata.get("normalized_finish_reason") in {"refusal", "content_filter"}:
+                break
             (call,) = decision.tool_calls
             if call["name"] != record_hiring_outlook.name:
                 raise ValueError("Unexpected hiring outlook tool")
             args = OutlookArguments.model_validate(call["args"])
+            supplied = {(item["example"]["jobId"], item["example"]["quote"]) for item in payload["signals"]}
             args.evidence = [item for item in args.evidence if (item.jobId, item.quote) in supplied]
             outlook = _verified_outlook(args, jobs)
             if outlook is None:
@@ -707,11 +797,15 @@ def display_role(role: str) -> str:
     return title
 
 
-def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: list[ReportFinding], salary: SalaryBrief) -> str:
+def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: list[ReportFinding], salary: SalaryBrief,
+             *, reviewed_count: int | None = None) -> str:
     skill_names = {"rag": "Retrieval-augmented generation (RAG)", "llms": "Large language models (LLMs)"}
     scope = ", ".join(country_name(market) for market in notes.markets)
     where = f" in {scope}" if scope else ""
-    sentences = [f"We reviewed {_postings(notes.posting_count)} for {display_role(role)} roles{where}."]
+    if reviewed_count is not None and reviewed_count != notes.posting_count:
+        sentences = [f"We reviewed {reviewed_count} of {_postings(notes.posting_count)} found for {display_role(role)} roles{where}."]
+    else:
+        sentences = [f"We reviewed {_postings(notes.posting_count)} for {display_role(role)} roles{where}."]
     for label, findings in (("skill", skills), ("hiring pattern", patterns)):
         if not findings:
             continue
@@ -736,7 +830,13 @@ def _summary(role: str, notes: RunNotes, skills: list[ReportFinding], patterns: 
 def _consultant_brief(brief: AnalysisBrief, role: str, notes: RunNotes | None) -> ConsultantBrief:
     title = display_role(role) or "the requested role"
     markets = ", ".join(country_name(market) for market in notes.markets) if notes else ""
-    market_read = [f"We reviewed {_postings(brief.posting_count)} for {title}" + (f" in {markets}." if markets else ".")]
+    scope = f" in {markets}." if markets else "."
+    reviewed = brief.reviewed_posting_count
+    if reviewed is not None and reviewed != brief.posting_count:
+        market_read = [f"We found {_postings(brief.posting_count)} for {title}{scope} "
+                       f"Analysis completed for {_postings(reviewed)}."]
+    else:
+        market_read = [f"We reviewed {_postings(brief.posting_count)} for {title}{scope}"]
     if demand := brief.observed_demand:
         if demand.employer_count:
             market_read.append(f"The ads name {demand.employer_count} distinct employers.")
@@ -972,7 +1072,7 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
         else:
             if report.run_notes is not None:
                 summary = _summary(role or report.run_notes.keywords, report.run_notes, report.skills,
-                                   report.hiring_patterns, report.salary)
+                                   report.hiring_patterns, report.salary, reviewed_count=report.reviewed_posting_count)
         public["brief"] = summary
     outlook = public.get("hiringOutlook")
     if outlook:
@@ -1012,6 +1112,7 @@ async def analyse_postings(
     model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
     on_skill_event: Callable[[str, dict], None] | None = None,
 ) -> tuple[AnalysisBrief, list[dict]]:
+    model = without_transport_retries(model)
     jobs = state["jobs"]
     analysed_ids = set(state.get("analysed_job_ids", []))
     postings = [job for job_id, job in jobs.items() if job_id not in analysed_ids]
@@ -1059,9 +1160,12 @@ async def analyse_postings(
     }
     new_extractions = []
     reviewed_postings = len(analysed_ids)
-    for offset in range(0, len(postings), ANALYSIS_BATCH_SIZE):
-        batch = postings[offset:offset + ANALYSIS_BATCH_SIZE]
-        remaining = len(postings) - offset - len(batch)
+    batch_size = BatchSize()
+    offset = 0
+    while offset < len(postings):
+        batch = postings[offset:offset + batch_size.preferred]
+        offset += len(batch)
+        remaining = len(postings) - offset
         earlier = [*previous, *new_extractions]
         batch_context = {
             **context,
@@ -1075,7 +1179,7 @@ async def analyse_postings(
                 "pay_observations": sum(len(item.pay) for item in earlier),
             },
         }
-        results = await _extract_available(model, batch, batch_context, on_skills=on_skills)
+        results = await _extract_available(model, batch, batch_context, on_skills=on_skills, batch_size=batch_size)
         new_extractions.extend(results)
         unavailable = {job_id for result in results for job_id in result.failed_posting_ids}
         reviewed_postings += sum(job["id"] not in unavailable for job in batch)
@@ -1083,6 +1187,10 @@ async def analyse_postings(
     if not jobs and context["can_broaden"] and last_assessed_keywords != context["keywords"]:
         new_extractions.extend(await _extract_available(model, [], context))
     extractions = [*previous, *new_extractions]
+    newly_failed = {job_id for result in new_extractions for job_id in result.failed_posting_ids}
+    recovered = {job["id"] for job in postings} - newly_failed
+    for result in previous:
+        result.failed_posting_ids = [job_id for job_id in result.failed_posting_ids if job_id not in recovered]
 
     if on_summarizing is not None:
         on_summarizing()
@@ -1116,6 +1224,9 @@ async def analyse_postings(
         notes.assumptions.append(
             f"Analysis could not read all the text for {_postings(len(failed_posting_ids))}. Findings use the material that could be read."
         )
+        suggestion = gap = None
+        if not jobs.keys() - failed_posting_ids:
+            raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
     role = state.get("request", {}).get("role") or notes.keywords
     posting_batches = [item for item in extractions if item.batch_has_postings]
     outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
@@ -1134,7 +1245,8 @@ async def analyse_postings(
         )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
-        brief=_summary(role, notes, skills, patterns, salary),
+        reviewedPostingCount=len(jobs) - len(failed_posting_ids),
+        brief=_summary(role, notes, skills, patterns, salary, reviewed_count=len(jobs) - len(failed_posting_ids)),
         skills=skills,
         hiringPatterns=patterns,
         salary=salary,

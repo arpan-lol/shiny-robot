@@ -279,7 +279,11 @@ class RunService:
             if next_request is None:
                 await self._append(run_id, "analysis", report)
                 await self._append(run_id, "end", outcome)
-                await self._activity(run_id, "completed", "The market brief is ready.")
+                reviewed = report.get("reviewedPostingCount", report["postingCount"])
+                message = "The market brief is ready."
+                if reviewed < report["postingCount"]:
+                    message = f"The brief covers {reviewed} of {report['postingCount']} retrieved postings."
+                await self._activity(run_id, "completed", message)
                 return
 
             await self._activity(run_id, "searching", next_message)

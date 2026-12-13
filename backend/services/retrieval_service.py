@@ -325,10 +325,11 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             return {"analysis_error": public_errors.ANALYSIS_FAILED}
         result = brief.model_dump(mode="json", by_alias=True, exclude_none=True)
         await trace_event("analysis.result", result)
+        incomplete = {job_id for item in evidence for job_id in item["failed_posting_ids"]}
         return {
             "analysis": result,
             "analysis_error": None,
-            "analysed_job_ids": list(state["jobs"]),
+            "analysed_job_ids": [job_id for job_id in state["jobs"] if job_id not in incomplete],
             "extracted_evidence": evidence,
         }
 
