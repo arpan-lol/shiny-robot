@@ -1,0 +1,16 @@
+**
+!backend
+!backend/**
+backend/**/__pycache__
+!frontend
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/astro.config.mjs
+!frontend/tsconfig.json
+!frontend/src
+!frontend/src/**
+!frontend/public
+!frontend/public/**
+!deploy
+!deploy/*.Dockerfile
+!deploy/web.conf

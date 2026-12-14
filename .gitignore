@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+/provider.env
 .venv/
 __pycache__/
 .pytest_cache/
