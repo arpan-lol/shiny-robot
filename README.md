@@ -10,14 +10,21 @@ Hiring teams need to know what comparable employers ask for, what they advertise
 
 ![Architecture diagram showing Search, the Ask clarification loop, up to two Broaden attempts, and the handoff to Analyse](assets/architecture.png)
 
+**Graph and state.** Search uses the hiring request to choose a query and review the ads it finds. If the sources run out of pages and too few ads qualify, Broaden can try up to two related titles in the same market. The checkpoint carries the request, clarification answers, search plan, source cursors, deduplicated ads, and extracted evidence. After retrieval, the app invokes Analyse on the same thread. Python combines the evidence, calculates the statistics, and writes a Pydantic brief in JSON and Markdown.
+
+**Pause and resume.** If Search needs more information, Ask calls `interrupt()` with the clarification fields. The browser sends the answers back with the same run ID, and `Command(resume=...)` resumes that checkpoint. Search then uses the answers to plan the query. Postgres preserves the run history and completed brief. An API restart interrupts an unfinished run because its checkpoint lives in memory.
+
+**Failure handling.** If a source fails, the other enabled sources can keep searching. If a model response skips rows, the extractor retries those rows and splits a batch when it exceeds the context window. If sources or budget run out after some ads qualify, the brief uses the reviewed ads and states the shortfall once. If the outlook call cannot run, the rest of the brief remains available.
+
+**Future work.** Fetch the next page while reviewing the current one to reduce idle time. Persist checkpoints so interrupted runs can resume after a restart.
+
 ### Highlights
 
 - **Search driven by relevant results.** The agent deduplicates results across sources, screens obvious mismatches from titles and locations, and broadens the title only when the current query runs out of pages and too few ads have passed review.
 - **Parallel extraction under a shared budget.** The app fetches from enabled sources concurrently and runs up to three extraction batches sized by token count within a round, adjusting to Azure quota and sharing one estimated $2 model budget per run.
- - **Clarification in the same run.** When the role or market is ambiguous, LangGraph pauses and sends questions to the browser, then resumes the same run with the answers to avoid searching the wrong market.
-- **Live results and early finish.** SSE shows ads as pages arrive and remove rejected cards as they are reviewed, while the user can finish the brief with the evidence already collected.
+- **Live results and early finish.** The browser shows ads as pages arrive and removes rejected cards as review completes. The user can finish the brief with the evidence already collected.
 - **Citations.** Findings link back to the original ads, and Postgres stores run events and model traces so reviewers can inspect the evidence or replay saved ads without calling the job APIs again.
-- **infographic dashboard.** Get an interactive dashboard with salary charts, an experience breakdown, and the skills employers ask for most, plus a hiring outlook and a job description ready to hand off.
+- **Interactive dashboard.** Salary charts, an experience breakdown, and the skills employers ask for most, plus a hiring outlook and a job description ready to hand off.
 
 ## Screenshots
 ![Matching roles for electrical and embedded systems engineers in India, with evidence highlighted on the job cards](assets/matching-roles.png)
@@ -164,7 +171,7 @@ The model can exclude a posting for a clear role or seniority mismatch in the sa
 
 ### `record_hiring_outlook`
 
-Available in **Analyse** when findings span multiple batches and there is evidence to assess. The model gets combined skill, pay, and experience figures with selected citations. For a single batch that covers the full sample, `record_evidence` can carry the same outlook directly.
+Available in **Analyse** when there is evidence to assess. The model gets combined skill, pay, and experience figures with selected citations and the full draft job description. It can assess the outlook and revise the draft in the same call. The run reserves $0.05 of its estimated $2 model allowance for this step.
 
 ```json
 {
@@ -172,11 +179,12 @@ Available in **Analyse** when findings span multiple batches and there is eviden
     "label": "Insufficient evidence",
     "reason": "The ads show recurring skills but provide too little evidence to judge how hard the role will be to fill.",
     "evidence": []
-  }
+  },
+  "job_description": null
 }
 ```
 
-The tool arguments become the outlook in the brief after validation. A directional outlook needs supporting citations.
+After validation, the outlook and any revised job description go into the brief. A directional outlook needs supporting citations.
 
 ---
 
