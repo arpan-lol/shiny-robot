@@ -103,7 +103,7 @@ async def get_more(run_id: UUID, runs: Runs):
 @router.get("/{run_id}/events", response_class=EventSourceResponse)
 async def run_events(
     run_id: UUID, runs: Runs,
-    known_run: Annotated[dict, Depends(get_run)],
+    known_run: Annotated[dict, Depends(find_run)],
     last_event_id: Annotated[int, Header()] = 0,
     after: int = 0,
 ) -> AsyncIterator[ServerSentEvent]:
@@ -114,11 +114,13 @@ async def run_events(
                 if event.event == "market":
                     payload = {**payload, "title": display_run_title(payload["title"])}
                 elif event.event == "analysis":
-                    role, _, _ = known_run["title"].partition(" in ")
+                    role, _, _ = display_run_title(known_run["title"]).partition(" in ")
                     saved_jobs = None
                     if not has_experience_distribution(payload):
                         saved_jobs = await runs.jobs_through(run_id, event.id)
                     payload = public_analysis(payload, role=role, saved_jobs=saved_jobs)
+                    if currency := known_run["intake"].get("currency"):
+                        payload["requestedCurrency"] = currency
                 yield ServerSentEvent(id=str(event.id), event=event.event, data=payload)
     except Exception as error:
         logger.error("Run event stream failed (%s)", type(error).__name__)

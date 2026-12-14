@@ -62,6 +62,7 @@ export interface ReportDimensions {
 }
 export interface MarketAnalysis {
   postingCount: number; brief: string; marketPerspective?: string; jobDescription?: string; skills: AnalysisFinding[];
+  requestedCurrency?: string;
   salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[]; disclosure?: PayDisclosure | null; annualObservations?: AnnualPayObservation[] };
   reviewedPostingCount?: number;
   reportDimensions?: ReportDimensions;

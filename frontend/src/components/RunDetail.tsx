@@ -427,6 +427,28 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {copyOutcome && <span className="visually-hidden" role="status">{copyOutcome === 'success' ? 'Report copied.' : 'Could not copy report.'}</span>}
     <p className="run-report-brief">{analysis.brief}</p>
     {analysis.marketPerspective?.trim() && <p className="run-market-perspective">{analysis.marketPerspective}</p>}
+    {analysis.observedDemand && <section className="run-report-group observed-demand" aria-labelledby="observed-demand-title">
+      <h2 id="observed-demand-title">Observed demand</h2>
+      {(() => {
+        const demand = analysis.observedDemand;
+        const leaders = demand.topEmployers ?? [];
+        const highest = Math.max(0, ...leaders.map(({ postingCount }) => postingCount));
+        const top = highest > 0 ? leaders.filter(({ postingCount }) => postingCount === highest) : [];
+        const oneEach = leaders.length > 0 && leaders.every(({ postingCount }) => postingCount === 1);
+        const dateLabel = (raw?: string) => {
+          if (!raw) return null;
+          const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00Z` : raw);
+          return Number.isNaN(date.valueOf()) ? null : date.toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+        };
+        const earliestLabel = dateLabel(demand.earliestPostedAt);
+        const latestLabel = dateLabel(demand.latestPostedAt);
+        return <>
+          {oneEach && <p className="demand-leaders">One posting per named employer</p>}
+          {!oneEach && top.length > 0 && <p className="demand-leaders"><strong>{top.map(({ name }) => name).join(', ')}</strong>{top.length === 1 ? ' led' : ' tied'} with {highest} {highest === 1 ? 'posting' : 'postings'}</p>}
+          {(earliestLabel || latestLabel || demand.unknownDateCount != null) && <p className="demand-recency">{earliestLabel && latestLabel ? `Posted ${earliestLabel}–${latestLabel}` : latestLabel ? `Latest posted ${latestLabel}` : earliestLabel ? `Earliest posted ${earliestLabel}` : ''}{demand.unknownDateCount != null ? `${earliestLabel || latestLabel ? ' · ' : ''}${demand.unknownDateCount} undated` : ''}</p>}
+        </>;
+      })()}
+    </section>}
     {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
     {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
       {([
@@ -448,10 +470,34 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       const reviewedCount = analysis.salary.disclosure?.reviewedPostingCount ?? analysis.reviewedPostingCount ?? postings.length;
       const byCurrency = new Map<string, AnnualPayObservation[]>();
       annualObservations.forEach((observation) => byCurrency.set(observation.currency, [...(byCurrency.get(observation.currency) ?? []), observation]));
-      const disclosureText = `${disclosedCount} of ${reviewedCount} ads disclosed pay`;
+      const annualGroups = analysis.salary.groups.filter((group) => /^(year|yearly|annual|annually)$/i.test(group.period.trim()));
+      const requestedGroups = analysis.requestedCurrency
+        ? annualGroups.filter((group) => group.currency.toUpperCase() === analysis.requestedCurrency!.toUpperCase())
+        : annualGroups;
+      const missingRequestedGroup = Boolean(analysis.requestedCurrency && !requestedGroups.length && annualGroups.some((group) => group.currency.toUpperCase() !== analysis.requestedCurrency!.toUpperCase()));
+      const disclosureRate = analysis.salary.disclosure?.rate ?? (reviewedCount > 0 ? disclosedCount / reviewedCount : null);
+      const disclosureText = `${disclosureRate == null ? '' : `${new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 }).format(disclosureRate)} · `}${disclosedCount} of ${reviewedCount} postings disclosed pay`;
+      const money = (currency: string, value: number) => {
+        const locale = currency.toUpperCase() === 'INR' ? 'en-IN' : undefined;
+        try { return new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 }).format(value); }
+        catch { return `${currency} ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)}`; }
+      };
       return <section className="run-report-group pay-report"><h2>Pay</h2>
         {reviewedCount > 0 && <p id={findingId('disclosure', 0)} className="pay-disclosure-line">{disclosureText}</p>}
-        {analysis.consultantBrief?.compensation?.trim() && annualObservations.length > 0 && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
+        {missingRequestedGroup && <p className="pay-guidance">No comparable annual pay in {analysis.requestedCurrency}</p>}
+        {analysis.consultantBrief?.compensation?.trim() && annualObservations.length > 0 && !missingRequestedGroup && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
+        {requestedGroups.map((group, index) => {
+          const distributions = [
+            ['Lower ends', group.lowerBoundDistribution],
+            ['Upper ends', group.upperBoundDistribution],
+          ] as const;
+          const available = distributions.filter(([, distribution]) => distribution);
+          if (!available.length) return null;
+          return <div className="pay-distribution" key={`${group.currency}-${group.period}-${index}`}>
+            <h3>{group.currency} · {group.period}</h3>
+            {available.map(([label, distribution]) => <p key={label}><strong>{label}:</strong> median {money(group.currency, distribution!.median)} · middle 50% {money(group.currency, distribution!.q1)}–{money(group.currency, distribution!.q3)}</p>)}
+          </div>;
+        })}
         {[...byCurrency].map(([currency, observations]) => <AnnualPayChart key={currency} currency={currency} observations={observations} postings={postings} openPosting={openPosting} />)}
         {annualObservations.length === 0 && <p className="pay-guidance">{analysis.consultantBrief?.compensation || 'No annual pay amounts were available to plot.'}</p>}
       </section>;

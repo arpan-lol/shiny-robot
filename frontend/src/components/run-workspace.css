@@ -197,6 +197,14 @@
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
 .pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
 .pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
+.observed-demand { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1rem; }
+.observed-demand h2 { width: 100%; }
+.demand-leaders, .demand-recency { margin: 0; color: #46536c; font-size: .88rem; }
+.demand-leaders strong { color: #26334c; }
+.pay-distribution { margin: .7rem 0; color: #46536c; font-size: .88rem; }
+.pay-distribution h3 { margin: 0 0 .25rem; color: #26334c; font-size: .9rem; font-weight: 650; }
+.pay-distribution p { margin: .15rem 0; }
+.pay-distribution p strong { color: #35425a; }
 .job-description-copy { margin: 0; padding: .9rem 1rem; border: 1px solid #e2e7ef; border-radius: .85rem; background: var(--run-paper); color: var(--run-ink); font: inherit; font-size: .9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 7px rgb(23 39 68 / 5%), 0 1px 2px rgb(23 39 68 / 4%); }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-mark.experience-evidence-mark { background: #dce8ff; color: #173e9b; }

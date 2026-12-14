@@ -65,6 +65,7 @@ from backend.types.retrieval import (
     RetrievalState,
     RunNotes,
     SalaryBrief,
+    SearchPlan,
     SalaryDistribution,
     SalaryGroup,
 )
@@ -140,6 +141,15 @@ class FindingArguments(BaseModel):
     evidence: list[EvidenceArguments]
 
 
+class SkillEvidenceArguments(EvidenceArguments):
+    sourceSkill: str
+
+
+class SkillArguments(BaseModel):
+    label: str
+    evidence: list[SkillEvidenceArguments]
+
+
 class WorkArrangementArguments(BaseModel):
     label: Literal["On-site", "Hybrid", "Remote", "Flexible"]
     evidence: list[EvidenceArguments]
@@ -184,7 +194,7 @@ class MarketDecisionArguments(BaseModel):
 
 
 class ExtractionArguments(BaseModel):
-    skills: list[FindingArguments]
+    skills: list[SkillArguments]
     pay: list[PayArguments]
     pay_disclosures: list[EvidenceArguments]
     work_arrangements: list[WorkArrangementArguments]
@@ -198,7 +208,7 @@ class ExtractionArguments(BaseModel):
 
 @tool(args_schema=ExtractionArguments)
 def record_evidence(
-    skills: list[FindingArguments],
+    skills: list[SkillArguments],
     pay: list[PayArguments],
     pay_disclosures: list[EvidenceArguments],
     work_arrangements: list[WorkArrangementArguments],
@@ -391,36 +401,31 @@ def _confidence(job_ids: Iterable[str], jobs: dict[str, dict]) -> EvidenceConfid
     return "Medium"
 
 
-_SKILL_ALIASES = {"sql": "SQL", "structured query language": "SQL"}
-
-
-def _skill_label(label: str) -> str:
-    return _SKILL_ALIASES.get(" ".join(label.casefold().split()), label)
-
-
-def _supports_finding(label: str, evidence: JobEvidence, jobs: dict[str, dict], *, literal_label: bool) -> bool:
+def _supports_finding(label: str, evidence: JobEvidence, jobs: dict[str, dict], *, skill: bool) -> bool:
     if evidence.job_id not in jobs:
         return False
-    if not literal_label or not _matches_source(evidence, jobs):
+    if not skill:
         return True
-    label = _skill_label(label)
+    if evidence.source_skill is not None:
+        return bool(re.search(rf"(?<!\w){re.escape(evidence.source_skill)}(?!\w)", evidence.quote))
+    # Older checkpoints cited the visible label directly. Keep posting-linked
+    # observations from that schema, including their unverified quotes.
+    if not _matches_source(evidence, jobs):
+        return True
     term = " ".join(label.casefold().split())
-    terms = [alias for alias, canonical in _SKILL_ALIASES.items() if canonical == label] or [term]
     quote = " ".join(evidence.quote.casefold().split())
-    return any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", quote) for term in terms)
+    return bool(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", quote))
 
 
-def _findings(
-    findings: list[Finding], jobs: dict[str, dict], *, literal_label: bool = False
-) -> list[ReportFinding]:
+def _findings(findings: list[Finding], jobs: dict[str, dict], *, skills: bool = False) -> list[ReportFinding]:
     labels: dict[str, str] = {}
     evidence_by_label: dict[str, dict[str, JobEvidence]] = defaultdict(dict)
     for finding in findings:
-        label = _skill_label(finding.label) if literal_label else finding.label
+        label = " ".join(finding.label.split()) if skills else finding.label
         key = " ".join(label.casefold().split())
         labels.setdefault(key, label)
         for evidence in finding.evidence:
-            if not _supports_finding(finding.label, evidence, jobs, literal_label=literal_label):
+            if not _supports_finding(label, evidence, jobs, skill=skills):
                 continue
             matches = _matches_source(evidence, jobs)
             previous = evidence_by_label[key].setdefault(evidence.job_id, evidence)
@@ -487,10 +492,7 @@ def _report_dimensions(
     arrangements.sort(key=lambda finding: (-len(finding.evidence), finding.label))
 
     def qualifications(field: Literal["required_qualifications", "preferred_qualifications"]) -> dict[str, ReportFinding]:
-        findings = [
-            item.model_copy(update={"label": _skill_label(item.label)})
-            for batch in extractions for item in getattr(batch, field)
-        ]
+        findings = [item for batch in extractions for item in getattr(batch, field)]
         return {" ".join(item.label.casefold().split()): item for item in _findings(findings, reviewed)}
 
     required = qualifications("required_qualifications")
@@ -704,7 +706,9 @@ def _resolve_citation(evidence: JobEvidence, batch: dict[str, dict]) -> bool:
     return True
 
 
-def _verify_findings(values: Iterable[FindingArguments | WorkArrangementArguments], batch: dict[str, dict]) -> list[Finding]:
+def _verify_findings(
+    values: Iterable[FindingArguments | SkillArguments | WorkArrangementArguments], batch: dict[str, dict],
+) -> list[Finding]:
     findings = []
     for item in values:
         evidence = []
@@ -856,7 +860,7 @@ async def _extract(
 
     def publish_item(item: object) -> None:
         try:
-            finding = FindingArguments.model_validate(item)
+            finding = SkillArguments.model_validate(item)
         except ValidationError:
             return
         if on_skills is not None:
@@ -1043,6 +1047,7 @@ def _combined_findings(
         "employer_count": len(_employer_names(jobs.values())),
         "more_pages_available": context["more_pages_available"] and not failed_posting_ids,
         "can_broaden": context["can_broaden"] and not failed_posting_ids,
+        "search_plan": context.get("search_plan"),
         "skills": skill_signals,
         "pay": {
             "disclosedPostingCount": salary.disclosure.disclosed_posting_count if salary.disclosure else 0,
@@ -1187,6 +1192,7 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         assumptions.append(f"No successful page was retrieved for {', '.join(skipped)}.")
     if message := outcome.get("message"):
         assumptions.append(message)
+    plan = SearchPlan.model_validate(state["search_plan"]) if "search_plan" in state else None
     return RunNotes(
         postingCount=len(state["jobs"]),
         morePagesAvailable=has_more,
@@ -1194,6 +1200,8 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         markets=[cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
         clarifications=[ClarificationRecord(**item) for item in state.get("history", [])],
         assumptions=assumptions,
+        searchPlan=plan,
+        datedPostingsInWindow=plan.dated_postings_in_window(state["jobs"]) if plan else None,
     )
 
 
@@ -1528,6 +1536,12 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict], *, reviewer: bool = F
             f"Analysed {_postings(brief.reviewed_posting_count if brief.reviewed_posting_count is not None else brief.posting_count)}.",
         ))
         if notes := brief.run_notes:
+            if plan := notes.search_plan:
+                sections.append(
+                    f"Search plan — {_markdown_text(plan.keywords)}, covering "
+                    f"{plan.start_date} to {plan.end_date}, with a target of {_postings(plan.target_postings)}. "
+                    f"{_postings(notes.dated_postings_in_window or 0).capitalize()} had dates in that window."
+                )
             for record in notes.clarifications:
                 questions = "\n".join(f"- {_markdown_text(question)}" for question in record.questions)
                 sections.append(f"Questions asked\n{questions}\n\nAnswer — {_markdown_text(record.answer)}")
@@ -1744,10 +1758,10 @@ async def analyse_postings(
 
     def publish_skills(findings: list[Finding], *, seed: bool = False) -> None:
         for finding in findings:
-            label = _skill_label(finding.label)
+            label = " ".join(finding.label.split())
             key = " ".join(label.casefold().split())
             for evidence in finding.evidence:
-                if not _supports_finding(finding.label, evidence, jobs, literal_label=True):
+                if not _supports_finding(label, evidence, jobs, skill=True):
                     continue
                 citations = skill_postings[key]
                 if evidence.job_id in citations:
@@ -1780,6 +1794,9 @@ async def analyse_postings(
             if key in state.get("request", {})
         },
     }
+    if saved_plan := state.get("search_plan"):
+        plan = SearchPlan.model_validate(saved_plan)
+        context["search_plan"] = {**saved_plan, "datedPostingsInWindow": plan.dated_postings_in_window(jobs)}
     new_extractions = []
     reviewed_postings = len(analysed_ids)
     batch_size = BatchSize()
@@ -1815,7 +1832,7 @@ async def analyse_postings(
 
     if on_summarizing is not None:
         on_summarizing()
-    skills = _findings([finding for result in extractions for finding in result.skills], jobs, literal_label=True)
+    skills = _findings([finding for result in extractions for finding in result.skills], jobs, skills=True)
     if on_skill_event is not None:
         on_skill_event("skills", {"skills": [
             {"key": " ".join(finding.label.casefold().split()), "label": finding.label,
@@ -1882,6 +1899,7 @@ async def analyse_postings(
         )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
+        requestedCurrency=state.get("request", {}).get("currency"),
         reviewedPostingCount=len(jobs) - len(failed_posting_ids),
         brief=_summary(role, notes, reviewed_count=len(jobs) - len(failed_posting_ids)),
         skills=skills,
@@ -1903,6 +1921,11 @@ async def analyse_postings(
     )
     brief.consultant_brief = _consultant_brief(brief, role, notes)
     brief.market_perspective = _market_perspective(brief, role)
+    if (plan := notes.search_plan) and (dated := notes.dated_postings_in_window) is not None and dated < plan.target_postings:
+        brief.market_perspective += (
+            f" {_postings(dated).capitalize()} had dates within the planned window, "
+            f"below the target of {plan.target_postings}. The brief uses the retrieved postings."
+        )
     brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
     brief.markdown = _markdown(brief, jobs)
     return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]

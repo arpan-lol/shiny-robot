@@ -25,6 +25,9 @@ other actions. Missing pay or unknown candidate supply alone is insufficient
 reason to search again. If the evidence supports a useful brief, or another
 search is unlikely to help, use finish with null keywords,
 recommendation_at_stake, and reason.
+When search_plan is present, compare datedPostingsInWindow with targetPostings
+as a sample-size signal. A shortfall matters if another search could change a
+specific recommendation.
 Pay counts are disclosures across the retrieved postings. Annual pay averages
 and medians use complete advertised amounts within each currency, with lower
 and upper bounds computed separately. Experience figures are advertised

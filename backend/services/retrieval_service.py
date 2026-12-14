@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, nullcontext
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
@@ -40,6 +41,7 @@ from backend.types.retrieval import (
     RetrievalRequest,
     RetrievalState,
     SearchKeywords,
+    SearchPlan,
     SearchPlace,
     SearchTerms,
     StartRetrieval,
@@ -70,6 +72,9 @@ def clarification_value(response: ClarificationAnswer, fields: list[Clarificatio
 
 class SearchToolKeywords(BaseModel):
     keywords: str
+    start_date: str
+    end_date: str
+    target_postings: int
 
 
 class SearchToolTerms(SearchToolKeywords):
@@ -248,27 +253,39 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         schema = SearchToolKeywords if request.places else SearchToolTerms
 
         @tool(args_schema=schema)
-        async def search_jobs(keywords: str, country: str | None = None, location: str | None = None) -> RetrievalState:
+        async def search_jobs(
+            keywords: str, start_date: str, end_date: str, target_postings: int,
+            country: str | None = None, location: str | None = None,
+        ) -> RetrievalState:
             """Retrieve job listings using the selected role keywords and requested market."""
+            plan = SearchPlan(keywords=keywords, startDate=start_date, endDate=end_date, targetPostings=target_postings)
+            if plan.end_date > today:
+                raise ValueError("The planned end date cannot be in the future.")
+            saved_plan = plan.model_dump(mode="json")
+            await trace_event("search.plan", saved_plan)
             if request.places:
                 validated = SearchKeywords(keywords=keywords)
-                return await fetch_pages(state, validated.keywords, _selected_cohorts(request.places))
+                result = await fetch_pages(state, validated.keywords, _selected_cohorts(request.places))
+                return {**result, "search_plan": saved_plan}
             terms = SearchTerms(keywords=keywords, country=country_code(country), location=location)
             if request.country is not None and terms.country != request.country:
                 raise ValueError("Search country must match the selected country.")
             if not any(provider.source.supports_country(terms.country) for provider in providers):
                 raise ValueError("The configured source does not support this search country.")
             area = _cohort(terms.country, request.location or terms.location)
-            return await fetch_pages(state, terms.keywords, [area])
+            result = await fetch_pages(state, terms.keywords, [area])
+            return {**result, "search_plan": saved_plan}
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
         intake = request.model_dump(exclude_none=True, exclude_defaults=True)
         intake.pop("sources", None)
         if request.places:
             intake["places"] = [place.model_dump(exclude={"id"}, exclude_none=True) for place in request.places]
+        today = datetime.now(timezone.utc).date()
         payload = {
             "intake": intake,
             "clarifications": state.get("history", []),
+            "today": today.isoformat(),
         }
         await trace_event("search.input", payload)
         try:

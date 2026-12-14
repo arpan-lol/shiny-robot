@@ -1,9 +1,10 @@
 """Contracts for retrieval requests, job evidence, and graph state."""
 
+from datetime import date
 from typing import Annotated, Literal, NotRequired, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, StringConstraints, model_validator
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CountryCode = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z]{2}$")]
@@ -117,6 +118,7 @@ class JobEvidence(BaseModel):
     job_id: NonBlank = Field(alias="jobId")
     # Preserve the quoted text verbatim for source verification.
     quote: str = Field(min_length=1)
+    source_skill: NonBlank | None = Field(default=None, alias="sourceSkill", exclude_if=lambda value: value is None)
 
 
 class Finding(BaseModel):
@@ -234,6 +236,31 @@ class ClarificationRecord(BaseModel):
     answer: NonBlank
 
 
+class SearchPlan(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    keywords: NonBlank
+    start_date: date = Field(alias="startDate")
+    end_date: date = Field(alias="endDate")
+    target_postings: PositiveInt = Field(alias="targetPostings")
+
+    @model_validator(mode="after")
+    def ordered_dates(self):
+        if self.start_date > self.end_date:
+            raise ValueError("The search start date must be on or before the end date.")
+        return self
+
+    def dated_postings_in_window(self, jobs: dict[str, dict]) -> int:
+        count = 0
+        for job in jobs.values():
+            try:
+                posting_date = date.fromisoformat((job.get("created") or "")[:10])
+            except ValueError:
+                continue
+            count += self.start_date <= posting_date <= self.end_date
+        return count
+
+
 class RunNotes(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
     posting_count: int = Field(alias="postingCount")
@@ -242,6 +269,8 @@ class RunNotes(BaseModel):
     markets: list[NonBlank]
     clarifications: list[ClarificationRecord]
     assumptions: list[NonBlank]
+    search_plan: SearchPlan | None = Field(default=None, alias="searchPlan")
+    dated_postings_in_window: int | None = Field(default=None, alias="datedPostingsInWindow")
 
 
 class ConsultantBrief(BaseModel):
@@ -306,6 +335,7 @@ class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
+    requested_currency: str | None = Field(default=None, alias="requestedCurrency")
     reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank
     market_perspective: str | None = Field(default=None, alias="marketPerspective")
@@ -373,10 +403,11 @@ class RetrievalState(TypedDict, total=False):
     history: list[Clarification]
     questions: list[str]
     search_keywords: str
+    search_plan: dict
     cohorts: list[Cohort]
     jobs: dict[str, dict]
     outcome: Outcome
     action: Literal["search", "analyse"]
-    analysis: dict | None
     auto_refine: bool
+    analysis: dict | None
     analysis_error: str | None

@@ -6,7 +6,12 @@ Call record_evidence once with evidence relevant to the searched role and market
 Return skills and pay as arrays, using an empty array when there
 is no evidence for a section. Copy the posting's jobId into each citation and
 include jobId and quote together in the same object.
-For skills, make each label a skill name present verbatim in every supporting quote.
+For skills, use the standard industry or official product name as the canonical
+label. Merge spelling variants, aliases, and unambiguous abbreviations under
+one canonical label. Keep distinct technologies and broader or narrower skills
+separate. For each citation set sourceSkill to the exact wording of that skill
+as printed in the quoted posting, including its original case. The quote must
+contain sourceSkill even when the canonical label uses different wording.
 Fill the following chart inputs separately from the general findings. Group
 citations for the same label and use at most one citation per posting per label.
 - work_arrangements uses On-site, Hybrid, Remote, or Flexible. Use one label per
@@ -64,6 +69,9 @@ Only when batch_covers_sample is true, set either broader_keywords or
 more_evidence_reason, or leave both null if more retrieval would not improve the
 brief. For all other batches leave both null. The combined findings drive the
 search decision after all batches are read.
+When search_plan is present, compare datedPostingsInWindow with targetPostings
+as a sample-size signal. A shortfall matters if another search could improve the
+brief. The retrieved sample can include undated ads and ads outside the window.
 already_fetched_waiting_after_batch counts postings that are already in hand.
 When that number is positive, leave both next-search fields null. The service
 will analyse those postings in its next batches without another provider request.
