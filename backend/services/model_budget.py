@@ -3,6 +3,7 @@
 import json
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Literal
 
 import tiktoken
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -30,11 +31,17 @@ class ModelBudget:
 run_model_budget: ContextVar[ModelBudget | None] = ContextVar("run_model_budget", default=None)
 
 
-def prepare_model_call(model, tools, messages, *, estimated_input: int | None = None, screen: bool = False):
+def prepare_model_call(
+    model, tools, messages, *, estimated_input: int | None = None,
+    reasoning_effort: Literal["minimal", "low"] | None = None,
+):
     options = {}
     budget = run_model_budget.get()
     name = getattr(model, "model_name", "")
-    if budget is not None and (name == "gpt-5" or name.startswith("gpt-5-202")):
+    is_gpt5 = name == "gpt-5" or name.startswith("gpt-5-202")
+    if is_gpt5 and reasoning_effort is not None:
+        options["reasoning"] = {"effort": reasoning_effort}
+    if budget is not None and is_gpt5:
         if estimated_input is None:
             tokenizer = tiktoken.encoding_for_model("gpt-5")
             schema = [convert_to_openai_tool(tool, strict=True) for tool in tools]
@@ -49,8 +56,6 @@ def prepare_model_call(model, tools, messages, *, estimated_input: int | None = 
         expected_output = estimated_input * (100 - ANALYSIS_CONTEXT_SHARE_PERCENT) // ANALYSIS_CONTEXT_SHARE_PERCENT
         if max_output <= expected_output:
             options["max_completion_tokens"] = max_output
-        if screen:
-            options["reasoning"] = {"effort": "minimal"}
     else:
         budget = None
 

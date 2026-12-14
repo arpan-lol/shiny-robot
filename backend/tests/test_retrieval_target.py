@@ -57,9 +57,10 @@ class ModelStub:
     def __init__(self, broader_queries=()):
         self.broader_queries = list(broader_queries)
         self.descriptions = []
+        self.known_skills = []
         self.outlook_calls = 0
 
-    def bind_tools(self, tools, *, parallel_tool_calls, strict, tool_choice):
+    def bind_tools(self, tools, *, parallel_tool_calls, strict, tool_choice, reasoning=None):
         assert strict and tool_choice == "required" and not parallel_tool_calls
         self.tool_name = tools[0].name
         return self
@@ -91,6 +92,7 @@ class ModelStub:
         payload = json.loads(messages[-1][1])
         assert self.tool_name == "record_evidence"
         self.descriptions.extend(item["description"] for item in payload["postings"])
+        self.known_skills.append(payload.get("known_skills", []))
         yield extraction_chunk([
             result_for(item["jobId"], skills=[
                 {"name": "SQL", "sourceSkill": "SQL", "quote": "SQL required."},
@@ -212,7 +214,7 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["salary"]["annualObservations"], [])
         self.assertEqual(report["reportDimensions"]["experienceDistribution"]["postingCount"], 0)
         self.assertEqual([skill["label"] for skill in report["skills"]], ["SQL"])
-        self.assertEqual([payload["label"] for event, payload in search if event == "skill"], ["SQL"])
+        self.assertFalse(any(event == "skill" for event, _ in search))
 
     async def test_fast_page_streams_while_another_provider_is_waiting(self):
         release_slow_source = asyncio.Event()
@@ -253,6 +255,8 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         report = dict([item async for item in service.stream(request)])["analysis"]
         self.assertEqual(len(model.descriptions), report["postingCount"])
         self.assertEqual(len(set(model.descriptions)), report["postingCount"])
+        if len(model.known_skills) > 1:
+            self.assertEqual(model.known_skills[1], ["SQL"])
         return report
 
     async def test_screened_rows_do_not_fill_the_target_or_receive_full_review(self):

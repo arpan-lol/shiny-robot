@@ -230,7 +230,7 @@ async def _screen_postings(model: BaseChatModel, batch: list[dict], context: dic
     try:
         await trace_event("screen.input", payload)
         messages = [("system", SCREENING_INSTRUCTIONS), ("human", _extraction_json(payload))]
-        bound, record = prepare_model_call(model, [record_screening], messages, screen=True)
+        bound, record = prepare_model_call(model, [record_screening], messages, reasoning_effort="minimal")
         decision = None
         try:
             decision = await bound.ainvoke(messages)
@@ -882,6 +882,7 @@ def _extraction_payload(batch: dict[str, dict], context: dict, *, partial_descri
         "role": context["role"],
         "markets": context["markets"],
         "constraints": context["constraints"],
+        **({"known_skills": context["known_skills"]} if context.get("known_skills") else {}),
         "partial_description": partial_description,
         "batch_covers_sample": not partial_description and len(batch) == context["retrieved_posting_count"],
     }
@@ -1037,7 +1038,9 @@ async def _extract_available(
 
         messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", serialized)]
         try:
-            bound, record = prepare_model_call(model, [record_evidence], messages, estimated_input=estimated_tokens)
+            bound, record = prepare_model_call(
+                model, [record_evidence], messages, estimated_input=estimated_tokens, reasoning_effort="low",
+            )
         except ModelBudgetExhausted as error:
             return [*completed, await _incomplete_extraction(pending, context, str(error))]
         await trace_event("analysis.input", payload)
@@ -1890,11 +1893,13 @@ async def review_postings(
     postings = [job for job_id, job in jobs.items() if job_id not in analysed_ids]
     previous = [Extraction.model_validate(item) for item in state.get("extracted_evidence", [])]
     skill_postings: dict[str, dict[str, None]] = defaultdict(dict)
+    skill_labels: dict[str, str] = {}
 
     def publish_skills(findings: list[Finding], *, seed: bool = False) -> None:
         for finding in findings:
             label = " ".join(finding.label.split())
             key = " ".join(label.casefold().split())
+            skill_labels.setdefault(key, label)
             citations = skill_postings[key]
             last_added = None
             for evidence in finding.evidence:
@@ -1904,15 +1909,16 @@ async def review_postings(
                     continue
                 citations[evidence.job_id] = None
                 last_added = evidence.job_id
-            if last_added is not None and on_event is not None and not seed:
+            if (
+                last_added is not None and on_event is not None and not seed
+                and len(citations) >= MIN_REPEATED_EVIDENCE_POSTINGS
+            ):
                 on_event("skill", {
                     "key": key, "label": label, "jobId": last_added, "postingCount": len(citations),
                 })
 
-    if on_event is not None:
-        for extraction in previous:
-            publish_skills(extraction.skills, seed=True)
-    on_skills = publish_skills if on_event is not None else None
+    for extraction in previous:
+        publish_skills(extraction.skills, seed=True)
     context = _review_context(state)
     emitted_exclusions = {job_id for item in previous for job_id in item.excluded_postings}
     def publish_exclusions(exclusions: dict[str, str]) -> None:
@@ -1927,6 +1933,10 @@ async def review_postings(
         token_batch = TokenBatch.for_model(model, state.get("model_token_rate_limit"))
         offset = 0
         while offset < len(postings):
+            context["known_skills"] = [
+                skill_labels[key] for key, citations in skill_postings.items()
+                if len(citations) >= MIN_REPEATED_EVIDENCE_POSTINGS
+            ]
             batch = token_batch.next_batch(postings, offset, context)
             offset += len(batch)
             if screen:
@@ -1939,9 +1949,14 @@ async def review_postings(
                     batch = [job for job in batch if job["id"] not in excluded]
                 if not batch:
                     continue
-            new_extractions.extend(await _extract_available(
-                model, batch, context, on_skills=on_skills, on_excluded=publish_exclusions, token_batch=token_batch,
-            ))
+            reviewed_batch = await _extract_available(
+                model, batch, context, on_skills=publish_skills if on_event is not None else None,
+                on_excluded=publish_exclusions, token_batch=token_batch,
+            )
+            if on_event is None:
+                for extraction in reviewed_batch:
+                    publish_skills(extraction.skills, seed=True)
+            new_extractions.extend(reviewed_batch)
     extractions = [*previous, *new_extractions]
     newly_failed = {job_id for result in new_extractions for job_id in result.failed_posting_ids}
     recovered = {job["id"] for job in postings} - newly_failed
@@ -1966,6 +1981,8 @@ async def analyse_postings(
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, skills=True)
+    if len(jobs) >= MIN_REPEATED_EVIDENCE_POSTINGS:
+        skills = [finding for finding in skills if finding.posting_count >= MIN_REPEATED_EVIDENCE_POSTINGS]
     if on_event is not None:
         on_event("skills", {"skills": [
             {"key": " ".join(finding.label.casefold().split()), "label": finding.label,
