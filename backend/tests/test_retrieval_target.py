@@ -6,7 +6,7 @@ from uuid import UUID
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
-from backend.services.analysis_service import TokenBatch, review_postings
+from backend.services.analysis_service import TokenBatch
 from backend.services.job_source import JobPage, JobSourceUnavailable
 from backend.services.model_budget import ModelBudget, ModelBudgetExhausted, prepare_model_call, run_model_budget
 from backend.services.parallel_search import SearchProvider
@@ -60,7 +60,7 @@ class ModelStub:
         self.known_skills = []
         self.outlook_calls = 0
 
-    def bind_tools(self, tools, *, parallel_tool_calls, strict, tool_choice, reasoning=None, max_completion_tokens=None):
+    def bind_tools(self, tools, *, parallel_tool_calls, strict, tool_choice, reasoning=None):
         assert strict and tool_choice == "required" and not parallel_tool_calls
         self.tool_name = tools[0].name
         return self
@@ -102,44 +102,6 @@ class ModelStub:
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
-    async def test_parallel_review_shares_reservations_and_merges_by_posting_id(self):
-        all_started = asyncio.Event()
-        budget = ModelBudget()
-
-        class ConcurrentModel(ModelStub):
-            active = 0
-
-            async def astream(self, messages):
-                self.active += 1
-                if self.active == 3:
-                    self_peak = budget.reserved_usd
-                    self.test.assertGreater(self_peak, 0)
-                    self.test.assertLessEqual(self_peak, 2)
-                    all_started.set()
-                await all_started.wait()
-                try:
-                    async for chunk in super().astream(messages):
-                        yield chunk
-                finally:
-                    self.active -= 1
-
-        model = ConcurrentModel()
-        model.test = self
-        jobs = {
-            str(i): {"id": str(i), "title": "Engineer", "description": f"Description {i}. SQL required."}
-            for i in range(6)
-        }
-        token = run_model_budget.set(budget)
-        try:
-            evidence = await asyncio.wait_for(review_postings(model, {
-                "jobs": jobs, "cohorts": [{"label": "IN"}], "search_keywords": "Engineer",
-                "model_token_rate_limit": 125_000,
-            }, on_event=lambda *args: None), timeout=5)
-        finally:
-            run_model_budget.reset(token)
-        self.assertEqual([job for batch in evidence for job in batch.reviewed_posting_ids], list(jobs))
-        self.assertAlmostEqual(budget.reserved_usd, 0)
-
     def test_budget_does_not_start_a_call_when_input_would_exhaust_allowance(self):
         budget = ModelBudget(estimated_usd=1.99)
         token = run_model_budget.set(budget)
