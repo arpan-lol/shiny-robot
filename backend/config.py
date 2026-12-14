@@ -18,6 +18,7 @@ def _positive_env(name: str, default: int) -> int:
 JOOBLE_PROVIDER_DAILY_QUOTA = 100  # Account limit confirmed by Jooble.
 SERPAPI_PROVIDER_PAGE_SIZE = 10  # Google Jobs API does not accept a page-size override.
 ANALYSIS_CONTEXT_SHARE_PERCENT = 70
+MAX_CONCURRENT_EXTRACTIONS = 3
 # Published Azure limits for GPT-5, GPT-5 mini and GPT-5 nano.
 GPT5_CONTEXT_TOKENS = 400_000
 GPT5_INPUT_TOKENS = 272_000

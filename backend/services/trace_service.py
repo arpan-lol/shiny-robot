@@ -37,6 +37,7 @@ _URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/@\s]+@", re.IGNORECASE)
 _URL_QUERY_VALUE = re.compile(r"(?P<key>(?<=[?&])[^?#&=\s]+)=(?P<value>[^&#\s\"'<>]*)")
 
 _active_run: ContextVar[tuple["TraceStore", UUID, UUID] | None] = ContextVar("active_trace", default=None)
+extraction_batch_id: ContextVar[str | None] = ContextVar("extraction_batch_id", default=None)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS retrieval_trace_events (
@@ -72,6 +73,8 @@ def trace_is_active() -> bool:
 async def trace_event(event: str, payload: object) -> None:
     if active := _active_run.get():
         store, run_id, thread_id = active
+        if (batch_id := extraction_batch_id.get()) and isinstance(payload, Mapping):
+            payload = {**payload, "extractionBatchId": batch_id}
         await store.append(run_id, thread_id, event, payload)
 
 

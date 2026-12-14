@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from html import escape
 from itertools import combinations
@@ -15,6 +15,7 @@ from random import random
 from statistics import mean, median, quantiles
 from typing import Literal
 from urllib.parse import quote as url_quote
+from uuid import uuid4
 
 import ijson
 import tiktoken
@@ -27,6 +28,8 @@ from openai._constants import INITIAL_RETRY_DELAY, MAX_RETRY_DELAY
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
 
 from backend.config import (
+    ANALYSIS_CONTEXT_SHARE_PERCENT,
+    MAX_CONCURRENT_EXTRACTIONS,
     MIN_COMPARABLE_PAY_POSTINGS,
     MIN_CORROBORATING_EMPLOYERS,
     MIN_REPEATED_EVIDENCE_POSTINGS,
@@ -35,13 +38,13 @@ from backend.config import (
     analysis_input_token_limit,
 )
 from backend.services.model_service import azure_response_headers, without_transport_retries
-from backend.services.model_budget import ModelBudgetExhausted, prepare_model_call
+from backend.services.model_budget import ModelBudgetExhausted, prepare_model_call, run_model_budget, uses_gpt5_reference_budget
 from backend.services.employer_feeds import country_name
 from backend.services.experience_evidence import recover_requirements
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.prompts.screening import SCREENING_INSTRUCTIONS
-from backend.services.trace_service import trace_event
+from backend.services.trace_service import extraction_batch_id, trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
     AnnualPayPoint,
@@ -230,6 +233,7 @@ async def _screen_postings(model: BaseChatModel, batch: list[dict], context: dic
     try:
         await trace_event("screen.input", payload)
         messages = [("system", SCREENING_INSTRUCTIONS), ("human", _extraction_json(payload))]
+        azure_response_headers.set({})
         bound, record = prepare_model_call(model, [record_screening], messages, reasoning_effort="minimal")
         decision = None
         try:
@@ -933,12 +937,13 @@ class TokenBatch:
                 high = middle - 1
         return jobs[offset:offset + low]
 
-    def split_at(self, jobs: list[dict], context: dict) -> int:
-        half = (self.size(jobs, context) + self.size([], context)) // 2
-        low, high = 1, len(jobs) - 1
+    def split_at(self, jobs: list[dict], context: dict, *, parts: int = 2) -> int:
+        overhead = self.size([], context)
+        target = overhead + (self.size(jobs, context) - overhead) // parts
+        low, high = 1, len(jobs) - parts + 1
         while low < high:
             middle = (low + high) // 2
-            if self.size(jobs[:middle], context) < half:
+            if self.size(jobs[:middle], context) < target:
                 low = middle + 1
             else:
                 high = middle
@@ -957,6 +962,7 @@ async def _extract_available(
     model: BaseChatModel, jobs: list[dict], context: dict, *, token_batch: TokenBatch,
     partial_description: bool = False, on_skills: Callable[[list[Finding]], None] | None = None,
     on_excluded: Callable[[dict[str, str]], None] | None = None, quota_retries: int = 0,
+    output_allowance: int | None = None,
 ) -> list[Extraction]:
     pending = {f"j{index}": job for index, job in enumerate(jobs)}
     completed = []
@@ -980,6 +986,7 @@ async def _extract_available(
             completed.extend(await _extract_available(
                 model, batch, context, token_batch=token_batch, partial_description=is_partial,
                 on_skills=on_skills, on_excluded=on_excluded, quota_retries=quota_retries,
+                output_allowance=output_allowance,
             ))
         return completed
 
@@ -1040,21 +1047,29 @@ async def _extract_available(
         try:
             bound, record = prepare_model_call(
                 model, [record_evidence], messages, estimated_input=estimated_tokens, reasoning_effort="low",
+                output_allowance=output_allowance,
             )
         except ModelBudgetExhausted as error:
             return [*completed, await _incomplete_extraction(pending, context, str(error))]
-        await trace_event("analysis.input", payload)
-        await trace_event("analysis.token_budget", {
-            "estimatedInputTokens": estimated_tokens, "inputLimit": token_batch.limit, "postingCount": len(pending),
-        })
+        try:
+            await trace_event("analysis.input", payload)
+            await trace_event("analysis.token_budget", {
+                "estimatedInputTokens": estimated_tokens, "inputLimit": token_batch.limit, "postingCount": len(pending),
+            })
+        except BaseException:
+            record(rejected=True)
+            raise
         azure_response_headers.set({})
         streamed_rows.clear()
-        decision = None
         try:
             try:
                 decision = (await _stream_extraction(bound, messages, publish_item) if on_skills is not None
                             else await bound.ainvoke(messages))
-            finally:
+            except BaseException as error:
+                status = getattr(error, "status_code", None)
+                record(rejected=isinstance(status, int) and 400 <= status < 500)
+                raise
+            else:
                 record(decision)
         except Exception as error:
             kind = _failure_kind(error)
@@ -1883,9 +1898,46 @@ def _review_context(state: RetrievalState) -> dict:
     return context
 
 
+def _parallel_extraction_batches(
+    jobs: list[dict], context: dict, token_batch: TokenBatch, *, rate_limit: int | None, max_concurrency: int,
+) -> list[tuple[list[dict], int]]:
+    budget = run_model_budget.get()
+    if budget is None or not rate_limit:
+        return []
+    headers = azure_response_headers.get() or {}
+    slots = min(len(jobs), max_concurrency)
+    remaining_requests = headers.get("x-ratelimit-remaining-requests", "")
+    if remaining_requests.isdecimal():
+        slots = min(slots, int(remaining_requests))
+    if slots < 2:
+        return []
+
+    # Use the same input headroom as ordinary token packing for the whole wave.
+    quota = rate_limit * ANALYSIS_CONTEXT_SHARE_PERCENT // 100
+    remaining_tokens = headers.get("x-ratelimit-remaining-tokens", "")
+    if remaining_tokens.isdecimal():
+        quota = min(quota, int(remaining_tokens))
+
+    groups = []
+    remaining = jobs
+    for parts in range(slots, 1, -1):
+        boundary = token_batch.split_at(remaining, context, parts=parts)
+        groups.append(remaining[:boundary])
+        remaining = remaining[boundary:]
+    groups.append(remaining)
+
+    inputs = [token_batch.size(group, context) for group in groups]
+    total = sum(inputs)
+    output = min(budget.available_output_tokens(total), quota - total)
+    expected = total * (100 - ANALYSIS_CONTEXT_SHARE_PERCENT) // ANALYSIS_CONTEXT_SHARE_PERCENT
+    if output < expected:
+        return []
+    return [(group, output * estimate // total) for group, estimate in zip(groups, inputs, strict=True)]
+
+
 async def review_postings(
     model: BaseChatModel, state: RetrievalState, *, on_event: Callable[[str, dict], None] | None = None,
-    screen: bool = False,
+    screen: bool = False, max_concurrency: int = MAX_CONCURRENT_EXTRACTIONS,
 ) -> list[Extraction]:
     model = without_transport_retries(model)
     jobs = state["jobs"]
@@ -1930,7 +1982,22 @@ async def review_postings(
 
     new_extractions = []
     if postings:
-        token_batch = TokenBatch.for_model(model, state.get("model_token_rate_limit"))
+        if not uses_gpt5_reference_budget(model):
+            max_concurrency = 1
+        rate_limit = state.get("model_token_rate_limit")
+        token_batch = TokenBatch.for_model(model, rate_limit)
+        on_skills = publish_skills if on_event is not None else None
+
+        async def extract(group: list[dict], allowance: int) -> list[Extraction]:
+            batch_tag = extraction_batch_id.set(uuid4().hex)
+            try:
+                return await _extract_available(
+                    model, group, context, token_batch=replace(token_batch), on_skills=on_skills,
+                    on_excluded=publish_exclusions, output_allowance=allowance,
+                )
+            finally:
+                extraction_batch_id.reset(batch_tag)
+
         offset = 0
         while offset < len(postings):
             context["known_skills"] = [
@@ -1949,10 +2016,25 @@ async def review_postings(
                     batch = [job for job in batch if job["id"] not in excluded]
                 if not batch:
                     continue
-            reviewed_batch = await _extract_available(
-                model, batch, context, on_skills=publish_skills if on_event is not None else None,
-                on_excluded=publish_exclusions, token_batch=token_batch,
+            wave = _parallel_extraction_batches(
+                batch, context, token_batch, rate_limit=rate_limit, max_concurrency=max_concurrency,
             )
+            if wave:
+                await trace_event("analysis.parallel", {"batchSizes": [len(group) for group, _ in wave]})
+                tasks = [asyncio.create_task(extract(group, allowance)) for group, allowance in wave]
+                try:
+                    batches = await asyncio.gather(*tasks)
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                reviewed_batch = [result for batch_result in batches for result in batch_result]
+            else:
+                reviewed_batch = await _extract_available(
+                    model, batch, context, on_skills=on_skills,
+                    on_excluded=publish_exclusions, token_batch=token_batch,
+                )
             if on_event is None:
                 for extraction in reviewed_batch:
                     publish_skills(extraction.skills, seed=True)
