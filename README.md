@@ -89,34 +89,57 @@ The search tool returns a graph state update. Here are the plan, one retained jo
 
 ### `record_evidence`
 
-Available to the model in **Analyse** for each batch. The model sees the search context and job descriptions with short IDs such as `j0`. Its tool arguments are the extraction result.
+Available to the model in **Analyse** for each batch. The input contains job descriptions with short IDs such as `j0`. The tool returns one result per ID. Empty evidence fields mean the ad was reviewed and had no evidence for those fields.
 
 ```json
 {
-  "excluded_postings": [{"jobId": "j1", "reason": "Senior role in an apprentice search."}],
-  "skills": [
-    {"label": "SQL", "evidence": [{"jobId": "j0", "quote": "SQL required.", "sourceSkill": "SQL"}]}
-  ],
-  "pay": [
+  "results": [
     {
       "jobId": "j0",
-      "quote": "Base salary INR 900,000 to INR 1,200,000 per year.",
-      "currency": "INR",
-      "period": "year",
-      "minimum": 900000,
-      "maximum": 1200000,
-      "kind": "range",
-      "hours_per_week": null,
-      "days_per_week": null
+      "disposition": "reviewed",
+      "exclusion_reason": null,
+      "skills": [
+        {
+          "name": "SQL",
+          "sourceSkill": "SQL",
+          "quote": "SQL required."
+        }
+      ],
+      "pay": [
+        {
+          "quote": "Base salary INR 900,000 to INR 1,200,000 per year.",
+          "currency": "INR",
+          "period": "year",
+          "minimum": 900000,
+          "maximum": 1200000,
+          "kind": "range",
+          "hours_per_week": null,
+          "days_per_week": null
+        }
+      ],
+      "pay_disclosures": [],
+      "work_arrangement": null,
+      "qualifications": [
+        {
+          "name": "SQL",
+          "demand": "required",
+          "quote": "SQL required."
+        }
+      ],
+      "experience": []
+    },
+    {
+      "jobId": "j1",
+      "disposition": "excluded",
+      "exclusion_reason": "Senior role in an apprentice search.",
+      "skills": [],
+      "pay": [],
+      "pay_disclosures": [],
+      "work_arrangement": null,
+      "qualifications": [],
+      "experience": []
     }
   ],
-  "pay_disclosures": [],
-  "work_arrangements": [],
-  "required_qualifications": [
-    {"label": "SQL", "evidence": [{"jobId": "j0", "quote": "SQL required."}]}
-  ],
-  "preferred_qualifications": [],
-  "experience_requirements": [],
   "outlook": null
 }
 ```
@@ -141,13 +164,15 @@ The tool arguments become the outlook in the brief after validation. A direction
 
 ## From evidence to brief
 
+The extractor budgets tokens for the prompt, tool schema, and descriptions. Its estimated input ceiling is 70% of the configured model context, subject to the model's input maximum and any lower deployment quota reported by Azure. Python compares returned IDs with the input and retries missing or conflicting rows without resending accepted ones. The trace records coverage and estimated input size, and the brief includes IDs that still lack a result.
+
 Python merges the batches, counts each skill once per posting, and calculates pay disclosure and annual salary statistics by currency. It also summarizes employer activity, posting recency, and advertised experience. The brief combines those findings with recommendations, a hiring outlook, and a draft job description. A Pydantic report produces the JSON and Markdown versions. The browser receives progress and findings as server-sent events, and Postgres stores the run history and report.
 
 Job sources can return uneven coverage, duplicates, or missing pay. If search ends below target, the brief reports the count it reached. A posting sample can show what employers advertise. Candidate supply and time to fill require other evidence. The live checkpoint is held in memory, so restarting the API interrupts a run waiting for an answer.
 
 ## Run locally
 
-Use Python 3.13, Node.js 22, and Postgres. Copy `.env.example` to `.env`, set `DATABASE_URL` to your Postgres database, and fill the Azure OpenAI deployment, base URL ending in `/openai/v1`, and API key. Public employer feeds are enabled by default. Supply credentials only for the additional job sources you want to enable.
+Use Python 3.13, Node.js 22, and Postgres. Copy `.env.example` to `.env`, set `DATABASE_URL` to your Postgres database, and fill the Azure OpenAI deployment, base URL ending in `/openai/v1`, and API key. Set `SCOUT_ANALYSIS_CONTEXT_TOKENS` for a custom Azure deployment alias or an unrecognized model. GPT-5 family limits are set from Azure's published model specifications. Public employer feeds are enabled by default. Supply credentials only for the additional job sources you want to enable.
 
 From the repository root:
 

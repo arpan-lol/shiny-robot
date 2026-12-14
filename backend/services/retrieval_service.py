@@ -21,6 +21,7 @@ from backend.config import MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, 
 from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobPage, JobSource
+from backend.services.model_service import azure_response_headers
 from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity
 from backend.services.posting_merge import PostingMerge
 from backend.services.prompts.search import SEARCH_INSTRUCTIONS
@@ -275,6 +276,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             "today": today.isoformat(),
         }
         await trace_event("search.input", payload)
+        azure_response_headers.set({})
         try:
             decision = await model.bind_tools(
                 list(choices.values()), tool_choice="required", strict=True, parallel_tool_calls=False,
@@ -302,6 +304,9 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             if result:
                 return {"questions": [field["label"] for field in result], "clarification_fields": result}
             return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
+        token_limit = (azure_response_headers.get() or {}).get("x-ratelimit-limit-tokens", "")
+        if token_limit.isdecimal() and int(token_limit) > 0:
+            result["model_token_rate_limit"] = int(token_limit)
         return result
 
     def ask(state: RetrievalState) -> RetrievalState:

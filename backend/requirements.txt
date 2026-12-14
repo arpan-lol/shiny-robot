@@ -8,4 +8,5 @@ openai
 psycopg[binary]
 pydantic
 python-dotenv
+tiktoken
 uvicorn

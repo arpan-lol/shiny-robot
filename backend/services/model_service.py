@@ -38,7 +38,7 @@ async def _trace_azure_response(response: Response) -> None:
         headers.clear()
         headers.update({
             name: response.headers[name]
-            for name in ("retry-after", "retry-after-ms", "x-ratelimit-reset-tokens")
+            for name in ("retry-after", "retry-after-ms", "x-ratelimit-reset-tokens", "x-ratelimit-limit-tokens")
             if name in response.headers
         })
     if trace_is_active():

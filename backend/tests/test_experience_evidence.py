@@ -3,7 +3,7 @@ from unittest import TestCase
 from backend.services.analysis_service import (
     ExperienceObservation,
     Extraction,
-    ExtractionArguments,
+    PostingResultArguments,
     _findings,
     _overall_experience,
     _salary,
@@ -16,24 +16,21 @@ from backend.services.experience_evidence import recover_requirements, supports_
 class ExperienceEvidenceTests(TestCase):
     def test_unmatched_quotes_keep_posting_linked_evidence(self):
         job = {"id": "posting-1", "description": "SQL expected. Pay: INR 600,000 per year. 1-2 years experience."}
-        raw = ExtractionArguments.model_validate({
-            "excluded_postings": [],
-            "skills": [{"label": "SQL", "evidence": [
-                {"jobId": "j0", "quote": "SQL is expected.", "sourceSkill": "SQL"},
-            ]}],
+        raw = PostingResultArguments.model_validate({
+            "jobId": "j0", "disposition": "reviewed", "exclusion_reason": None,
+            "skills": [{"name": "SQL", "quote": "SQL is expected.", "sourceSkill": "SQL"}],
             "pay": [{
-                "jobId": "j0", "quote": "Salary INR 600,000 annually.", "currency": "INR",
+                "quote": "Salary INR 600,000 annually.", "currency": "INR",
                 "period": "year", "minimum": 600000, "maximum": 600000, "kind": "fixed",
                 "hours_per_week": None, "days_per_week": None,
             }],
-            "experience_requirements": [{
-                "jobId": "j0", "quote": "1–2 years of experience.", "level": None, "minimum_years": 1,
+            "experience": [{
+                "quote": "1–2 years of experience.", "level": None, "minimum_years": 1,
                 "maximum_years": 2, "scope": "overall", "demand": "required",
             }],
-            "pay_disclosures": [], "work_arrangements": [], "required_qualifications": [],
-            "preferred_qualifications": [], "outlook": None,
+            "pay_disclosures": [], "work_arrangement": None, "qualifications": [],
         })
-        extracted = _verify_extraction(raw, {"j0": job})
+        extracted = _verify_extraction({"j0": raw}, {"j0": job}, None)
         jobs = {job["id"]: job}
         self.assertEqual(_findings(extracted.skills, jobs, skills=True)[0].posting_count, 1)
         self.assertEqual(len(_salary(extracted.pay, extracted.pay_disclosures, jobs).annual_observations), 1)

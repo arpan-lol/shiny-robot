@@ -325,6 +325,7 @@ class AnalysisBrief(BaseModel):
 
     posting_count: int = Field(alias="postingCount")
     excluded_posting_ids: list[str] = Field(default_factory=list, alias="excludedPostingIds", exclude_if=lambda value: not value)
+    unreviewed_posting_ids: list[str] = Field(default_factory=list, alias="unreviewedPostingIds", exclude_if=lambda value: not value)
     requested_currency: str | None = Field(default=None, alias="requestedCurrency")
     reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank
@@ -378,6 +379,7 @@ class SourceProgress(TypedDict, total=False):
 
 
 class RetrievalState(TypedDict, total=False):
+    model_token_rate_limit: int
     broader_queries: list[str]
     tried_queries: list[str]
     source_attempts: dict[str, int]

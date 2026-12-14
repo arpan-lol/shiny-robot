@@ -6,6 +6,7 @@ from uuid import UUID
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
+from backend.services.analysis_service import TokenBatch
 from backend.services.job_source import JobPage, JobSourceUnavailable
 from backend.services.parallel_search import SearchProvider
 from backend.services.retrieval_service import RetrievalService
@@ -34,7 +35,24 @@ class SavedPages:
         )
 
 
+def result_for(job_id, **changes):
+    return {
+        "jobId": job_id, "disposition": "reviewed", "exclusion_reason": None,
+        "skills": [], "pay": [], "pay_disclosures": [], "qualifications": [],
+        "work_arrangement": None, "experience": [], **changes,
+    }
+
+
+def extraction_chunk(results):
+    return AIMessageChunk(content="", tool_call_chunks=[{
+        "id": "extract", "name": "record_evidence", "index": 0,
+        "args": json.dumps({"results": results, "outlook": None}),
+    }])
+
+
 class ModelStub:
+    model_name = "gpt-5"
+
     def __init__(self, broader_queries=()):
         self.broader_queries = list(broader_queries)
         self.descriptions = []
@@ -68,23 +86,69 @@ class ModelStub:
         payload = json.loads(messages[-1][1])
         assert self.tool_name == "record_evidence"
         self.descriptions.extend(item["description"] for item in payload["postings"])
-        first = payload["postings"][0]
-        skill = {"label": "SQL", "evidence": [{
-            "jobId": first["jobId"], "sourceSkill": "SQL", "quote": "SQL required.",
-        }]}
-        keys = (
-            "skills", "pay", "pay_disclosures", "work_arrangements", "required_qualifications",
-            "preferred_qualifications", "experience_requirements",
-        )
-        yield AIMessageChunk(content="", tool_call_chunks=[{
-            "id": "extract", "name": "record_evidence",
-            "args": json.dumps({
-                "excluded_postings": [], **dict.fromkeys(keys, []), "skills": [skill], "outlook": None,
-            }), "index": 0,
-        }])
+        yield extraction_chunk([
+            result_for(item["jobId"], skills=[
+                {"name": "SQL", "sourceSkill": "SQL", "quote": "SQL required."},
+            ])
+            for item in payload["postings"]
+        ])
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
+    def test_batch_weight_counts_description_prompt_and_schema(self):
+        context = {"role": "Engineer", "markets": ["IN"], "constraints": {}, "retrieved_posting_count": 3}
+        ads = [
+            {"id": "short", "title": "Engineer", "description": "SQL required."},
+            {"id": "long", "title": "Engineer", "description": "Relational queries and data pipelines. " * 200},
+            {"id": "also-short", "title": "Engineer", "description": "SQL preferred."},
+        ]
+        budget = TokenBatch.for_model(ModelStub(), rate_limit=125_000)
+        self.assertEqual(budget.limit, 125_000)
+        self.assertGreater(budget.fixed_tokens, 0)
+        budget.limit = budget.size(ads[1:], context)
+        self.assertEqual(budget.next_batch(ads, 0, context), ads[:2])
+        self.assertEqual(budget.next_batch(ads, 2, context), ads[2:])
+        budget.limit = budget.size(ads[:1] + ads[2:], context)
+        self.assertEqual(budget.next_batch(ads, 0, context), ads[:1])
+
+    async def test_retries_only_missing_and_conflicting_rows(self):
+        class CoverageModel(ModelStub):
+            def __init__(self):
+                super().__init__()
+                self.requests = []
+
+            async def astream(self, messages):
+                payload = json.loads(messages[-1][1])
+                ids = [item["jobId"] for item in payload["postings"]]
+                self.requests.append(ids)
+                if len(self.requests) == 1:
+                    yield extraction_chunk([
+                        result_for("j0"),
+                        result_for("j1"),
+                        result_for("j1", disposition="excluded", exclusion_reason="Conflicting duplicate"),
+                        result_for("j99"),
+                    ])
+                elif len(self.requests) == 2:
+                    # Keep j1's complete row even though the streamed JSON ends early.
+                    yield AIMessageChunk(content="", tool_call_chunks=[{
+                        "id": "bad", "name": "record_evidence", "index": 0,
+                        "args": '{"results": [' + json.dumps(result_for("j1")) + ",",
+                    }])
+                else:
+                    yield extraction_chunk([])
+
+        model = CoverageModel()
+        provider = SearchProvider("test", SavedPages({None: (range(3), None)}))
+        service = RetrievalService(model, None, additional_sources=[provider])
+        intake = StartRetrieval(role="Engineer", country="in", targetPostings=3)
+        started = dict([item async for item in service.stream(intake)])
+        request = AnalyseRetrieval(threadId=UUID(started["run"]["threadId"]), analyse=True)
+        report = dict([item async for item in service.stream(request)])["analysis"]
+        self.assertEqual(model.requests, [["j0", "j1", "j2"], ["j1", "j2"], ["j2"]])
+        self.assertEqual(report["reviewedPostingCount"], 2)
+        self.assertEqual(report["unreviewedPostingIds"], ["job-2"])
+        self.assertNotIn("excludedPostingIds", report)
+
     async def test_model_exclusion_keeps_raw_posting_out_of_report(self):
         class MixedSource(SavedPages):
             async def page(self, keywords, cohort):
@@ -96,31 +160,23 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         class ScreeningModel(ModelStub):
             async def astream(self, messages):
                 self.assertions = json.loads(messages[-1][1])
-                yield AIMessageChunk(content="", tool_call_chunks=[{
-                    "id": "extract", "name": "record_evidence", "index": 0,
-                    "args": json.dumps({
-                        "excluded_postings": [{"jobId": "j1", "reason": "Senior role."}],
-                        "skills": [
-                            {"label": "SQL", "evidence": [
-                                {"jobId": "j0", "sourceSkill": "SQL", "quote": "SQL required."},
-                            ]},
-                            {"label": "Python", "evidence": [
-                                {"jobId": "j1", "sourceSkill": "Python", "quote": "Python required."},
-                            ]},
-                        ],
-                        "pay": [{
-                            "jobId": "j1", "quote": "INR 1000000 per year", "currency": "INR",
-                            "period": "year", "minimum": 1000000, "maximum": 1000000, "kind": "fixed",
+                yield extraction_chunk([
+                    result_for("j0", skills=[{"name": "SQL", "sourceSkill": "SQL", "quote": "SQL required."}]),
+                    result_for(
+                        "j1", disposition="excluded", exclusion_reason="Senior role.",
+                        skills=[{"name": "Python", "sourceSkill": "Python", "quote": "Python required."}],
+                        pay=[{
+                            "quote": "INR 1000000 per year", "currency": "INR", "period": "year",
+                            "minimum": 1000000, "maximum": 1000000, "kind": "fixed",
                             "hours_per_week": None, "days_per_week": None,
                         }],
-                        "experience_requirements": [{
-                            "jobId": "j1", "quote": "5 years experience", "level": "Senior", "minimum_years": 5,
+                        experience=[{
+                            "quote": "5 years experience", "level": "Senior", "minimum_years": 5,
                             "maximum_years": None, "scope": "overall", "demand": "required",
                         }],
-                        "pay_disclosures": [], "work_arrangements": [], "required_qualifications": [],
-                        "preferred_qualifications": [], "outlook": None,
-                    }),
-                }])
+                    ),
+                ])
+
 
         model = ScreeningModel()
         service = RetrievalService(model, None, additional_sources=[SearchProvider("test", MixedSource({}))])

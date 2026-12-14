@@ -17,20 +17,22 @@ from typing import Literal
 from urllib.parse import quote as url_quote
 
 import ijson
+import tiktoken
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk
 from langchain_core.tools import tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from openai import APIConnectionError
 from openai._constants import INITIAL_RETRY_DELAY, MAX_RETRY_DELAY
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationError
 
 from backend.config import (
-    ANALYSIS_BATCH_SIZE,
     MIN_COMPARABLE_PAY_POSTINGS,
     MIN_CORROBORATING_EMPLOYERS,
     MIN_REPEATED_EVIDENCE_POSTINGS,
     PAY_DAYS_PER_WEEK,
     PAY_HOURS_PER_WEEK,
+    analysis_input_token_limit,
 )
 from backend.services.model_service import azure_response_headers, without_transport_retries
 from backend.services.employer_feeds import country_name
@@ -86,11 +88,6 @@ def _clean_outlook_reason(reason: str) -> str:
 MAX_MODEL_RETRIES = 2  # Existing outlook/SDK retry allowance, shared with extraction.
 
 
-@dataclass
-class BatchSize:
-    preferred: int = ANALYSIS_BATCH_SIZE
-
-
 class PayObservation(JobEvidence):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -127,6 +124,7 @@ class Extraction(BaseModel):
     outlook: HiringOutlook | None = None
     batch_has_postings: bool = True
     failed_posting_ids: list[str] = Field(default_factory=list)
+    reviewed_posting_ids: list[str] = Field(default_factory=list)
     excluded_postings: dict[str, str] = Field(default_factory=dict)
 
 
@@ -135,26 +133,25 @@ class EvidenceArguments(BaseModel):
     quote: str
 
 
-class FindingArguments(BaseModel):
-    label: str
-    evidence: list[EvidenceArguments]
-
-
-class SkillEvidenceArguments(EvidenceArguments):
-    sourceSkill: str
-
-
 class SkillArguments(BaseModel):
-    label: str
-    evidence: list[SkillEvidenceArguments]
+    name: str
+    sourceSkill: str
+    quote: str
+
+
+class QualificationArguments(BaseModel):
+    name: str
+    demand: Literal["required", "preferred"]
+    quote: str
 
 
 class WorkArrangementArguments(BaseModel):
     label: Literal["On-site", "Hybrid", "Remote", "Flexible"]
-    evidence: list[EvidenceArguments]
+    quote: str
 
 
-class ExperienceArguments(EvidenceArguments):
+class ExperienceArguments(BaseModel):
+    quote: str
     level: str | None
     minimum_years: float
     maximum_years: float | None
@@ -162,7 +159,8 @@ class ExperienceArguments(EvidenceArguments):
     demand: ExperienceDemand
 
 
-class PayArguments(EvidenceArguments):
+class PayArguments(BaseModel):
+    quote: str
     currency: str
     period: PayPeriod | None
     minimum: float | None
@@ -182,36 +180,26 @@ class HiringOutlookArguments(BaseModel):
     outlook: OutlookArguments
 
 
-class ExcludedPostingArguments(BaseModel):
+class PostingResultArguments(BaseModel):
     jobId: str
-    reason: str
+    disposition: Literal["reviewed", "excluded"]
+    exclusion_reason: str | None
+    skills: list[SkillArguments]
+    pay: list[PayArguments]
+    pay_disclosures: list[str]
+    work_arrangement: WorkArrangementArguments | None
+    qualifications: list[QualificationArguments]
+    experience: list[ExperienceArguments]
 
 
 class ExtractionArguments(BaseModel):
-    excluded_postings: list[ExcludedPostingArguments]
-    skills: list[SkillArguments]
-    pay: list[PayArguments]
-    pay_disclosures: list[EvidenceArguments]
-    work_arrangements: list[WorkArrangementArguments]
-    required_qualifications: list[FindingArguments]
-    preferred_qualifications: list[FindingArguments]
-    experience_requirements: list[ExperienceArguments]
+    results: list[PostingResultArguments]
     outlook: OutlookArguments | None
 
 
 @tool(args_schema=ExtractionArguments)
-def record_evidence(
-    excluded_postings: list[ExcludedPostingArguments],
-    skills: list[SkillArguments],
-    pay: list[PayArguments],
-    pay_disclosures: list[EvidenceArguments],
-    work_arrangements: list[WorkArrangementArguments],
-    required_qualifications: list[FindingArguments],
-    preferred_qualifications: list[FindingArguments],
-    experience_requirements: list[ExperienceArguments],
-    outlook: OutlookArguments | None,
-) -> None:
-    """Submit evidence extracted from the supplied postings."""
+def record_evidence(results: list[PostingResultArguments], outlook: OutlookArguments | None) -> None:
+    """Return one extraction result for each supplied job ID."""
 
 
 @tool(args_schema=HiringOutlookArguments)
@@ -689,27 +677,6 @@ def _resolve_citation(evidence: JobEvidence, batch: dict[str, dict]) -> bool:
     return True
 
 
-def _verify_findings(
-    values: Iterable[FindingArguments | SkillArguments | WorkArrangementArguments], batch: dict[str, dict],
-) -> list[Finding]:
-    findings = []
-    for item in values:
-        evidence = []
-        for candidate in item.evidence:
-            try:
-                citation = JobEvidence.model_validate(candidate.model_dump())
-            except ValidationError:
-                continue
-            if _resolve_citation(citation, batch):
-                evidence.append(citation)
-        try:
-            finding = Finding(label=item.label, evidence=evidence)
-        except ValidationError:
-            continue
-        findings.append(finding)
-    return findings
-
-
 def _verified_outlook(args: OutlookArguments | None, jobs: dict[str, dict]) -> HiringOutlook | None:
     if args is None or not args.reason.strip():
         return None
@@ -729,51 +696,83 @@ def _verified_outlook(args: OutlookArguments | None, jobs: dict[str, dict]) -> H
     return HiringOutlook(label=args.label, reason=reason, evidence=list(evidence.values()))
 
 
-def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict], *, partial_description: bool = False) -> Extraction:
-    excluded = {
-        item.jobId: item.reason for item in args.excluded_postings
-        if not partial_description and item.jobId in batch
-    }
-    excluded_postings = {batch[ref]["id"]: reason for ref, reason in excluded.items()}
-    batch = {ref: job for ref, job in batch.items() if ref not in excluded}
-    skills = _verify_findings(args.skills, batch)
-    pay = []
-    disclosures = []
-    experience = []
-    for candidate in args.experience_requirements:
-        try:
-            observation = ExperienceObservation.model_validate(candidate.model_dump())
-        except ValidationError:
-            continue
-        if _resolve_citation(observation, batch):
-            experience.append(observation)
-    for candidate in args.pay_disclosures:
-        try:
-            citation = JobEvidence.model_validate(candidate.model_dump())
-        except ValidationError:
-            continue
-        if _resolve_citation(citation, batch):
-            disclosures.append(citation)
-    for candidate in args.pay:
-        try:
-            observation = PayObservation.model_validate(candidate.model_dump())
-        except ValidationError:
-            continue
-        if _valid_pay(observation, batch) and _resolve_citation(observation, batch):
-            pay.append(observation)
+def _posting_skills(result: PostingResultArguments, job_id: str) -> list[Finding]:
+    if result.disposition == "excluded":
+        return []
+    findings = []
+    for skill in result.skills:
+        with suppress(ValidationError):
+            evidence = JobEvidence(jobId=job_id, quote=skill.quote, sourceSkill=skill.sourceSkill)
+            findings.append(Finding(label=skill.name, evidence=[evidence]))
+    return findings
 
-    return Extraction(
-        skills=skills,
-        pay=pay,
-        pay_disclosures=disclosures,
-        work_arrangements=_verify_findings(args.work_arrangements, batch),
-        required_qualifications=_verify_findings(args.required_qualifications, batch),
-        preferred_qualifications=_verify_findings(args.preferred_qualifications, batch),
-        experience_requirements=experience,
-        outlook=_verified_outlook(args.outlook, batch),
-        batch_has_postings=bool(batch),
-        excluded_postings=excluded_postings,
-    )
+
+def _verify_extraction(
+    results: dict[str, PostingResultArguments], batch: dict[str, dict], outlook: OutlookArguments | None,
+) -> Extraction:
+    extraction = Extraction(skills=[], pay=[], batch_has_postings=False)
+    accepted = {}
+    for ref, row in results.items():
+        job = batch[ref]
+        job_id = job["id"]
+        if row.disposition == "excluded":
+            extraction.excluded_postings[job_id] = row.exclusion_reason or "The ad did not match the request."
+            continue
+        accepted[ref] = job
+        extraction.reviewed_posting_ids.append(job_id)
+        extraction.skills.extend(_posting_skills(row, job_id))
+        for candidate in row.pay:
+            with suppress(ValidationError):
+                observation = PayObservation(jobId=job_id, **candidate.model_dump())
+                if _valid_pay(observation, {job_id: job}):
+                    extraction.pay.append(observation)
+        for quote in row.pay_disclosures:
+            with suppress(ValidationError):
+                extraction.pay_disclosures.append(JobEvidence(jobId=job_id, quote=quote))
+        for candidate in row.experience:
+            with suppress(ValidationError):
+                extraction.experience_requirements.append(ExperienceObservation(jobId=job_id, **candidate.model_dump()))
+        if arrangement := row.work_arrangement:
+            with suppress(ValidationError):
+                evidence = JobEvidence(jobId=job_id, quote=arrangement.quote)
+                extraction.work_arrangements.append(Finding(label=arrangement.label, evidence=[evidence]))
+        for qualification in row.qualifications:
+            with suppress(ValidationError):
+                evidence = JobEvidence(jobId=job_id, quote=qualification.quote)
+                findings = (extraction.required_qualifications if qualification.demand == "required"
+                            else extraction.preferred_qualifications)
+                findings.append(Finding(label=qualification.name, evidence=[evidence]))
+    extraction.batch_has_postings = bool(accepted)
+    extraction.outlook = _verified_outlook(outlook, accepted)
+    return extraction
+
+
+def _covered_rows(
+    rows: list[PostingResultArguments], batch: dict[str, dict], *, partial_description: bool,
+) -> tuple[dict[str, PostingResultArguments], dict]:
+    accepted: dict[str, PostingResultArguments] = {}
+    ambiguous = set()
+    duplicates = set()
+    unknown = set()
+    for row in rows:
+        ref = row.jobId
+        if ref not in batch:
+            unknown.add(ref)
+        elif partial_description and row.disposition == "excluded":
+            ambiguous.add(ref)
+        elif (prior := accepted.get(ref)) is not None:
+            duplicates.add(ref)
+            if prior != row:
+                ambiguous.add(ref)
+        else:
+            accepted[ref] = row
+    for ref in ambiguous:
+        accepted.pop(ref, None)
+    return accepted, {
+        "duplicateRefs": sorted(duplicates),
+        "unknownRefs": sorted(unknown),
+        "ambiguousRefs": sorted(ambiguous),
+    }
 
 
 def _split_description(description: str) -> tuple[str, str] | None:
@@ -792,12 +791,9 @@ def _split_description(description: str) -> tuple[str, str] | None:
     return description[:midpoint], description[midpoint:]
 
 
-async def _stream_extraction(bound, messages, on_item: Callable[[object, set[str]], None]):
+async def _stream_extraction(bound, messages, on_item: Callable[[object], None]):
     items = ijson.sendable_list()
-    parser = ijson.items_coro(items, "skills.item")
-    exclusions = ijson.sendable_list()
-    exclusions_parser = ijson.items_coro(exclusions, "excluded_postings")
-    excluded_refs = None
+    parser = ijson.items_coro(items, "results.item")
     decision = None
     parsing = True
     try:
@@ -809,24 +805,14 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object, set[str
                 if fragment := call.get("args"):
                     try:
                         parser.send(fragment.encode("utf-8"))
-                        if excluded_refs is None:
-                            exclusions_parser.send(fragment.encode("utf-8"))
                     except ijson.JSONError:
                         parsing = False
-                    if exclusions and excluded_refs is None:
-                        excluded_refs = {
-                            entry["jobId"] for entry in exclusions[0]
-                            if isinstance(entry, dict) and isinstance(entry.get("jobId"), str)
-                        }
-                    if excluded_refs is not None:
-                        for item in items:
-                            on_item(item, excluded_refs)
-                        items.clear()
+                    for item in items:
+                        on_item(item)
+                    items.clear()
     finally:
         with suppress(ijson.JSONError):
             parser.close()
-        with suppress(ijson.JSONError):
-            exclusions_parser.close()
     if decision is None:
         raise AnalysisError("The extraction stream ended without a response.")
     await trace_event("azure.stream.completed", {
@@ -835,165 +821,247 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object, set[str
     return decision
 
 
-async def _extract(
-    model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
-    on_skills: Callable[[list[Finding]], None] | None = None,
-    on_excluded: Callable[[dict[str, str]], None] | None = None,
-    quota_retries: int = 0, batch_size: BatchSize | None = None,
-) -> list[Extraction]:
-    batch = {f"j{index}": job for index, job in enumerate(jobs)}
-    postings = [
-        {"jobId": ref, **{key: job[key] for key in ("title", "location", "description", "cohorts") if key in job}}
-        for ref, job in batch.items()
-    ]
-    covers_sample = not partial_description and len(jobs) == context["retrieved_posting_count"]
-    payload = {
-        **context,
-        "batch_covers_sample": covers_sample,
+def _extraction_payload(batch: dict[str, dict], context: dict, *, partial_description: bool = False) -> dict:
+    return {
+        "postings": [
+            {"jobId": ref, **{key: job[key] for key in ("title", "location", "description", "cohorts") if key in job}}
+            for ref, job in batch.items()
+        ],
+        "role": context["role"],
+        "markets": context["markets"],
+        "constraints": context["constraints"],
         "partial_description": partial_description,
-        "postings": postings,
+        "batch_covers_sample": not partial_description and len(batch) == context["retrieved_posting_count"],
     }
-    messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
-    await trace_event("analysis.input", payload)
 
-    def publish_item(item: object, excluded_refs: set[str]) -> None:
+
+def _extraction_json(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+@dataclass
+class TokenBatch:
+    tokenizer: tiktoken.Encoding
+    limit: int
+    fixed_tokens: int
+
+    @classmethod
+    def for_model(cls, model: BaseChatModel, rate_limit: int | None = None) -> "TokenBatch":
+        model_name = getattr(model, "model_name", "")
         try:
-            finding = SkillArguments.model_validate(item)
-        except ValidationError:
-            return
-        if on_skills is not None:
-            eligible = batch if partial_description else {ref: job for ref, job in batch.items() if ref not in excluded_refs}
-            on_skills(_verify_findings([finding], eligible))
+            limit = analysis_input_token_limit(model_name)
+        except ValueError as error:
+            raise AnalysisError(str(error)) from error
+        if rate_limit:
+            limit = min(limit, rate_limit)
+        try:
+            tokenizer = tiktoken.encoding_for_model(model_name)
+        except KeyError:
+            tokenizer = tiktoken.get_encoding("o200k_base")
+        schema = _extraction_json(convert_to_openai_tool(record_evidence, strict=True))
+        fixed = len(tokenizer.encode_ordinary(EXTRACTION_INSTRUCTIONS)) + len(tokenizer.encode_ordinary(schema))
+        return cls(tokenizer, limit, fixed)
 
+    def estimate(self, serialized: str) -> int:
+        return self.fixed_tokens + len(self.tokenizer.encode_ordinary(serialized))
+
+    def size(self, items: list[dict], context: dict) -> int:
+        payload = _extraction_payload({f"j{index}": job for index, job in enumerate(items)}, context)
+        return self.estimate(_extraction_json(payload))
+
+    def next_batch(self, jobs: list[dict], offset: int, context: dict) -> list[dict]:
+        # Find the largest consecutive group that fits. Oversized ads are split by the caller.
+        low, high = 1, len(jobs) - offset
+        while low < high:
+            middle = (low + high + 1) // 2
+            if self.size(jobs[offset:offset + middle], context) <= self.limit:
+                low = middle
+            else:
+                high = middle - 1
+        return jobs[offset:offset + low]
+
+    def split_at(self, jobs: list[dict], context: dict) -> int:
+        half = (self.size(jobs, context) + self.size([], context)) // 2
+        low, high = 1, len(jobs) - 1
+        while low < high:
+            middle = (low + high) // 2
+            if self.size(jobs[:middle], context) < half:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+
+async def _incomplete_extraction(batch: dict[str, dict], context: dict, reason: str) -> Extraction:
+    missing = [job["id"] for job in batch.values()]
+    await trace_event("analysis.incomplete", {"postingIds": missing, "reason": reason})
+    return Extraction(
+        skills=[], pay=[], batch_has_postings=False, failed_posting_ids=missing, search_keywords=context["keywords"],
+    )
+
+
+async def _extract_available(
+    model: BaseChatModel, jobs: list[dict], context: dict, *, token_batch: TokenBatch,
+    partial_description: bool = False, on_skills: Callable[[list[Finding]], None] | None = None,
+    on_excluded: Callable[[dict[str, str]], None] | None = None, quota_retries: int = 0,
+) -> list[Extraction]:
+    pending = {f"j{index}": job for index, job in enumerate(jobs)}
+    completed = []
     bound = model.bind_tools(
         [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
     )
-    split_reason = "context"
-    for attempt in range(MAX_MODEL_RETRIES + 1):
-        azure_response_headers.set({})
-        try:
-            decision = (
-                await _stream_extraction(bound, messages, publish_item) if on_skills is not None
-                else await bound.ainvoke(messages)
-            )
-        except Exception as error:
-            kind = _failure_kind(error)
-            await trace_event("analysis.error", {"kind": kind, "postings": len(batch), "error": error})
-            if kind == "context":
-                break
-            if kind == "rate" and quota_retries < MAX_MODEL_RETRIES:
-                await _wait_for_retry(error, quota_retries, rate_limited=True)
-                quota_retries += 1
-                if len(jobs) > 1:
-                    split_reason = "rate"
-                    break
-                if attempt < MAX_MODEL_RETRIES:
-                    continue
-            if (kind == "transient" or isinstance(error, AnalysisError)) and attempt < MAX_MODEL_RETRIES:
-                await _wait_for_retry(error, attempt)
-                continue
-            message = {
-                "configuration": "Azure rejected the configured analysis model or credentials.",
-                "billing": "Azure reported that the model has no available billing quota.",
-                "rate": "Azure's token or request limit prevented analysis.",
-            }.get(kind, "The analysis request to Azure failed.")
-            if kind in {"configuration", "billing"}:
-                raise AnalysisUnavailable(message) from error
-            raise AnalysisError(message) from error
-        await trace_event("agent.decision", decision)
-        response = decision.response_metadata
-        reasons = {response.get("finish_reason"), response.get("normalized_finish_reason")}
-        if reasons & {"length", "max_output_tokens", "context_length_exceeded"}:
-            break
-        if reasons & {"content_filter", "refusal"}:
-            raise AnalysisError("Azure filtered the posting analysis response.")
+
+    async def split(reason: str) -> list[Extraction]:
+        remaining = list(pending.values())
+        await trace_event("analysis.retry_smaller", {"reason": reason, "postingCount": len(remaining)})
+        if len(remaining) == 1:
+            job = remaining[0]
+            sections = _split_description(job.get("description") or "")
+            if sections is None:
+                return [*completed, await _incomplete_extraction(pending, context, reason)]
+            batches = [[{**job, "description": section}] for section in sections]
+            is_partial = True
         else:
-            try:
-                (call,) = decision.tool_calls
-                if call["name"] != record_evidence.name:
-                    raise ValueError("Unexpected analysis tool")
-                await trace_event("tool.call", call)
-                if isinstance(decision, AIMessageChunk):
-                    (arguments,) = decision.tool_call_chunks
-                    args = ExtractionArguments.model_validate_json(arguments["args"])
-                else:
-                    args = ExtractionArguments.model_validate(call["args"])
-                result = _verify_extraction(args, batch, partial_description=partial_description)
-                result.search_keywords = context["keywords"]
-                if not payload["batch_covers_sample"]:
-                    result.outlook = None
-                elif args.outlook is not None and result.outlook is None:
-                    await trace_event("outlook.rejected", {"reason": "No usable reason or source citation"})
-            except (AttributeError, KeyError, ValidationError, ValueError) as error:
-                await trace_event("analysis.error", error)
-                if attempt < MAX_MODEL_RETRIES:
-                    continue
-                raise AnalysisError("The model did not return usable posting evidence.") from error
+            midpoint = token_batch.split_at(remaining, context)
+            batches = [remaining[:midpoint], remaining[midpoint:]]
+            token_batch.limit = min(token_batch.limit, max(token_batch.size(batch, context) for batch in batches))
+            is_partial = partial_description
+        for batch in batches:
+            completed.extend(await _extract_available(
+                model, batch, context, token_batch=token_batch, partial_description=is_partial,
+                on_skills=on_skills, on_excluded=on_excluded, quota_retries=quota_retries,
+            ))
+        return completed
+
+    streamed_rows: list[PostingResultArguments] = []
+
+    def publish_item(item: object) -> None:
+        with suppress(ValidationError):
+            row = PostingResultArguments.model_validate(item)
+            streamed_rows.append(row)
+            if on_skills is not None and row.jobId in pending:
+                on_skills(_posting_skills(row, pending[row.jobId]["id"]))
+
+    async def reconcile(
+        rows: list[PostingResultArguments], *, outlook: OutlookArguments | None = None, partial_response: bool = False,
+    ) -> None:
+        nonlocal pending
+        covered, diagnostics = _covered_rows(rows, pending, partial_description=partial_description)
+        missing = {ref: job for ref, job in pending.items() if ref not in covered}
+        result = _verify_extraction(covered, pending, outlook if not missing else None)
+        result.search_keywords = context["keywords"]
+        await trace_event("analysis.coverage", {
+            **diagnostics,
+            "partialResponse": partial_response,
+            "requestedPostingIds": [job["id"] for job in pending.values()],
+            "reviewedPostingIds": result.reviewed_posting_ids,
+            "excludedPostingIds": list(result.excluded_postings),
+            "missingPostingIds": [job["id"] for job in missing.values()],
+            "noEvidencePostingIds": [
+                pending[ref]["id"] for ref, row in covered.items() if row.disposition == "reviewed" and not any((
+                    row.skills, row.pay, row.pay_disclosures, row.work_arrangement, row.qualifications, row.experience,
+                ))
+            ],
+        })
+        if covered:
             if result.excluded_postings and on_excluded is not None:
                 on_excluded(result.excluded_postings)
             await trace_event("tool.result", result)
             if on_skills is not None:
                 on_skills(result.skills)
-            return [result]
+            completed.append(result)
+        pending = missing
 
-    await trace_event("analysis.retry_smaller", {"reason": split_reason, "postingCount": len(jobs)})
-    if not jobs:
-        raise AnalysisError("The model could not process the empty extraction batch.")
-    if len(jobs) == 1:
-        job = jobs[0]
-        sections = _split_description(job.get("description") or "")
-        if sections is None:
-            raise AnalysisError("The model could not process this posting.")
-        results = []
-        for description in sections:
-            results.extend(await _extract_available(
-                model, [{**job, "description": description}], context, partial_description=True, on_skills=on_skills,
-                quota_retries=quota_retries,
-            ))
-        return results
-    midpoint = len(jobs) // 2
-    if batch_size is not None:
-        batch_size.preferred = min(batch_size.preferred, midpoint)
-    left_context = {
-        **context,
-        "already_fetched_waiting_after_batch": context.get("already_fetched_waiting_after_batch", 0) + len(jobs) - midpoint,
-    }
-    return [
-        *await _extract_available(model, jobs[:midpoint], left_context, on_skills=on_skills,
-                                  on_excluded=on_excluded, quota_retries=quota_retries, batch_size=batch_size),
-        *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills,
-                                  on_excluded=on_excluded, quota_retries=quota_retries, batch_size=batch_size),
-    ]
+    failure = "The model did not return a usable result for every posting."
+    for attempt in range(MAX_MODEL_RETRIES + 1):
+        payload = _extraction_payload(pending, context, partial_description=partial_description)
+        serialized = _extraction_json(payload)
+        estimated_tokens = token_batch.estimate(serialized)
+        if estimated_tokens > token_batch.limit:
+            # A tiny description cannot be split to make an overlong fixed prompt fit.
+            if len(pending) == 1:
+                empty_job = {**next(iter(pending.values())), "description": ""}
+                empty_payload = _extraction_payload({"j0": empty_job}, context, partial_description=True)
+                if token_batch.estimate(_extraction_json(empty_payload)) >= token_batch.limit:
+                    return [*completed, await _incomplete_extraction(pending, context, "fixed input exceeds token budget")]
+            return await split("local token budget")
 
+        messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", serialized)]
+        await trace_event("analysis.input", payload)
+        await trace_event("analysis.token_budget", {
+            "estimatedInputTokens": estimated_tokens, "inputLimit": token_batch.limit, "postingCount": len(pending),
+        })
+        azure_response_headers.set({})
+        streamed_rows.clear()
+        try:
+            decision = (await _stream_extraction(bound, messages, publish_item) if on_skills is not None
+                        else await bound.ainvoke(messages))
+        except Exception as error:
+            kind = _failure_kind(error)
+            await trace_event("analysis.error", {"kind": kind, "postings": len(pending), "error": error})
+            if kind in {"configuration", "billing"}:
+                raise AnalysisUnavailable("Azure rejected the model configuration or billing quota.") from error
+            if kind == "context":
+                return await split(kind)
+            if kind == "rate" and quota_retries < MAX_MODEL_RETRIES:
+                quota = (azure_response_headers.get() or {}).get("x-ratelimit-limit-tokens", "")
+                if quota.isdecimal() and int(quota) > 0:
+                    token_batch.limit = min(token_batch.limit, int(quota))
+                await _wait_for_retry(error, quota_retries, rate_limited=True)
+                quota_retries += 1
+                if len(pending) > 1:
+                    return await split(kind)
+                if attempt < MAX_MODEL_RETRIES:
+                    continue
+            if (kind == "transient" or isinstance(error, AnalysisError)) and attempt < MAX_MODEL_RETRIES:
+                await _wait_for_retry(error, attempt)
+                continue
+            failure = f"Model request failed ({kind})."
+            break
 
-async def _extract_available(
-    model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
-    on_skills: Callable[[list[Finding]], None] | None = None,
-    on_excluded: Callable[[dict[str, str]], None] | None = None,
-    quota_retries: int = 0, batch_size: BatchSize | None = None,
-) -> list[Extraction]:
-    completed_skills: list[Finding] = []
-
-    def collect_skills(findings: list[Finding]) -> None:
-        completed_skills.extend(findings)
-        if on_skills is not None:
-            on_skills(findings)
-
-    try:
-        return await _extract(
-            model, jobs, context, partial_description=partial_description,
-            on_skills=collect_skills if on_skills is not None else None, on_excluded=on_excluded,
-            quota_retries=quota_retries, batch_size=batch_size,
+        await trace_event("agent.decision", decision)
+        response = decision.response_metadata
+        incomplete = response.get("incomplete_details") or {}
+        reasons = {response.get("finish_reason"), response.get("normalized_finish_reason"), incomplete.get("reason")}
+        refusal = isinstance(decision.content, list) and any(
+            isinstance(block, dict) and block.get("type") == "refusal" for block in decision.content
         )
-    except AnalysisUnavailable:
-        raise
-    except AnalysisError as error:
-        failed = [job["id"] for job in jobs]
-        await trace_event("analysis.incomplete", {"postingIds": failed, "error": error})
-        return [Extraction(
-            skills=completed_skills, pay=[], batch_has_postings=False,
-            failed_posting_ids=failed, search_keywords=context["keywords"],
-        )]
+        if refusal or reasons & {"content_filter", "refusal"}:
+            failure = "The model filtered or refused this extraction."
+            break
+        if reasons & {"length", "max_output_tokens", "context_length_exceeded"}:
+            before = len(pending)
+            if streamed_rows:
+                await reconcile(streamed_rows, partial_response=True)
+            if not pending:
+                return completed
+            if len(pending) < before:
+                continue
+            return await split("incomplete response")
+
+        try:
+            (call,) = decision.tool_calls
+            if call["name"] != record_evidence.name:
+                raise ValueError("Unexpected analysis tool")
+            await trace_event("tool.call", call)
+            if isinstance(decision, AIMessageChunk):
+                (arguments,) = decision.tool_call_chunks
+                args = ExtractionArguments.model_validate_json(arguments["args"])
+            else:
+                args = ExtractionArguments.model_validate(call["args"])
+        except (AttributeError, KeyError, TypeError, ValidationError, ValueError) as error:
+            await trace_event("analysis.error", error)
+            if streamed_rows:
+                await reconcile(streamed_rows, partial_response=True)
+            if not pending:
+                return completed
+            continue
+
+        await reconcile(args.results, outlook=args.outlook if payload["batch_covers_sample"] else None)
+        if not pending:
+            return completed
+
+    return [*completed, await _incomplete_extraction(pending, context, failure)]
 
 
 def _combined_findings(
@@ -1780,11 +1848,6 @@ async def analyse_postings(
         "role": state.get("request", {}).get("role") or state["search_keywords"],
         "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
         "retrieved_posting_count": len(jobs),
-        "previous_evidence": {
-            "postings": len(analysed_ids),
-            "skill_findings": sum(len(item.skills) for item in previous),
-            "pay_observations": sum(len(item.pay) for item in previous),
-        },
         "constraints": {
             key: state["request"][key]
             for key in ("seniority", "workArrangement", "request")
@@ -1803,30 +1866,15 @@ async def analyse_postings(
                     on_event("job_excluded", {"id": job_id, "reason": reason})
 
     new_extractions = []
-    reviewed_postings = len(analysed_ids)
-    batch_size = BatchSize()
-    offset = 0
-    while offset < len(postings):
-        batch = postings[offset:offset + batch_size.preferred]
-        offset += len(batch)
-        remaining = len(postings) - offset
-        earlier = [*previous, *new_extractions]
-        batch_context = {
-            **context,
-            "already_fetched_waiting_after_batch": remaining,
-            "previous_evidence": {
-                "postings": reviewed_postings,
-                "skill_findings": sum(len(item.skills) for item in earlier),
-                "pay_observations": sum(len(item.pay) for item in earlier),
-            },
-        }
-        results = await _extract_available(
-            model, batch, batch_context, on_skills=on_skills, on_excluded=publish_exclusions, batch_size=batch_size,
-        )
-        new_extractions.extend(results)
-        unavailable = {job_id for result in results for job_id in result.failed_posting_ids}
-        unavailable.update(job_id for result in results for job_id in result.excluded_postings)
-        reviewed_postings += sum(job["id"] not in unavailable for job in batch)
+    if postings:
+        token_batch = TokenBatch.for_model(model, state.get("model_token_rate_limit"))
+        offset = 0
+        while offset < len(postings):
+            batch = token_batch.next_batch(postings, offset, context)
+            offset += len(batch)
+            new_extractions.extend(await _extract_available(
+                model, batch, context, on_skills=on_skills, on_excluded=publish_exclusions, token_batch=token_batch,
+            ))
     extractions = [*previous, *new_extractions]
     newly_failed = {job_id for result in new_extractions for job_id in result.failed_posting_ids}
     recovered = {job["id"] for job in postings} - newly_failed
@@ -1887,6 +1935,7 @@ async def analyse_postings(
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
         excludedPostingIds=sorted(excluded),
+        unreviewedPostingIds=sorted(failed_posting_ids),
         requestedCurrency=state.get("request", {}).get("currency"),
         reviewedPostingCount=len(jobs) - len(failed_posting_ids),
         brief=_summary(role, notes, reviewed_count=len(jobs) - len(failed_posting_ids)),

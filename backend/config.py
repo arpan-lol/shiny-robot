@@ -17,7 +17,24 @@ def _positive_env(name: str, default: int) -> int:
 
 JOOBLE_PROVIDER_DAILY_QUOTA = 100  # Account limit confirmed by Jooble.
 SERPAPI_PROVIDER_PAGE_SIZE = 10  # Google Jobs API does not accept a page-size override.
-ANALYSIS_BATCH_SIZE = _positive_env("SCOUT_ANALYSIS_BATCH_SIZE", 200)
+ANALYSIS_CONTEXT_SHARE_PERCENT = 70
+# Published Azure limits for GPT-5, GPT-5 mini and GPT-5 nano.
+GPT5_CONTEXT_TOKENS = 400_000
+GPT5_INPUT_TOKENS = 272_000
+
+
+def analysis_input_token_limit(model_name: str) -> int:
+    model = model_name.strip().lower()
+    gpt5 = any(model == name or model.startswith(f"{name}-202") for name in ("gpt-5", "gpt-5-mini", "gpt-5-nano"))
+    if os.getenv("SCOUT_ANALYSIS_CONTEXT_TOKENS"):
+        context = _positive_env("SCOUT_ANALYSIS_CONTEXT_TOKENS", GPT5_CONTEXT_TOKENS)
+    elif gpt5:
+        context = GPT5_CONTEXT_TOKENS
+    else:
+        raise ValueError("Set SCOUT_ANALYSIS_CONTEXT_TOKENS for an unrecognized model or Azure deployment alias.")
+    budget = context * ANALYSIS_CONTEXT_SHARE_PERCENT // 100
+    return min(budget, GPT5_INPUT_TOKENS) if gpt5 else budget
+
 DEFAULT_TARGET_POSTINGS = 200
 MIN_CLARIFICATION_QUESTIONS = 1
 MAX_CLARIFICATION_QUESTIONS = 3
