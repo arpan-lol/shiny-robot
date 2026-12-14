@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urljoin
 
+from backend.services.employer_feeds import country_name
 from backend.services.job_source import JobPage, JobSourceError, JobSourceUnavailable
 from backend.services.provider_http import link, post_json, text
 from backend.types.retrieval import Cohort, Job
@@ -15,6 +16,7 @@ INDEED_ACTOR = "curious_coder/indeed-scraper"
 NAUKRI_ACTOR = "shahidirfan/naukri-jobs-scraper"
 DIRECT_JOB_BOARD_ACTORS = frozenset({LINKEDIN_ACTOR, INDEED_ACTOR, NAUKRI_ACTOR})
 SUPPORTED_ACTORS = DIRECT_JOB_BOARD_ACTORS | {GOOGLE_JOBS_ACTOR, CAREER_SITE_ACTOR}
+NAUKRI_PROVIDER_MAX_JOBS = 10_000  # Actor input schema maximum.
 
 # Indeed's Actor country enum uses "uk" for the UK.
 _INDEED_COUNTRIES = frozenset((
@@ -23,13 +25,12 @@ _INDEED_COUNTRIES = frozenset((
     "tw th tr ua ae uk us uy ve vn"
 ).split())
 _INDEED_SITE_SUBDOMAINS = {"us": "www", "my": "malaysia"}
-_LINKEDIN_COUNTRY_NAMES = {"gb": "United Kingdom", "in": "India", "us": "United States"}
 
 # Keep the job fields and reported pay. These projections omit LinkedIn poster data.
 _DIRECT_FIELDS = {
     LINKEDIN_ACTOR: "id,title,companyName,companyLogo,location,postedAt,link,applyUrl,descriptionText,salaryInfo",
     INDEED_ACTOR: "id,title,companyDetails,formattedLocation,pubDate,viewJobLink,originalApplyUrl,jobDescription,salary,expired",
-    NAUKRI_ACTOR: "jobId,title,company,location,postedDate,url,descriptionText,logoPath,salary,currency",
+    NAUKRI_ACTOR: "jobId,title,company,location,postedDate,url,descriptionText,logoPath,salary,currency,experience",
 }
 
 
@@ -55,6 +56,13 @@ class ApifyClient:
         if not self.supports_country(country):
             raise JobSourceError("The selected Apify Actor does not support this country.")
         body = _actor_input(actor_id, keywords, country, cohort["location"])
+        if actor_id == NAUKRI_ACTOR:
+            if experience := cohort.get("naukri_experience"):
+                body["experience"] = experience
+            if cohort.get("internship_only"):
+                body["jobType"] = "internship"
+            if result_goal := cohort.get("naukri_result_goal"):
+                body["maxJobs"] = min(result_goal, NAUKRI_PROVIDER_MAX_JOBS)
         params = {
             "restartOnError": "false",
         }
@@ -90,7 +98,7 @@ def _actor_input(actor_id: str, keywords: str, country: str, location: str | Non
     if actor_id == LINKEDIN_ACTOR:
         return {
             "keywords": keywords,
-            "location": location or _LINKEDIN_COUNTRY_NAMES.get(country, country.upper()),
+            "location": ", ".join(filter(None, (location, country_name(country.upper())))),
             "scrapeCompany": False,
             "splitByLocation": False,
         }
@@ -153,6 +161,8 @@ def _job_from_row(row: object, actor_id: str, country: str) -> Job | None:
         created=created,
         description=description,
         logo=logo,
+        advertised_pay=text(row.get("salary")) if actor_id == NAUKRI_ACTOR else None,
+        advertised_experience=text(row.get("experience")) if actor_id == NAUKRI_ACTOR else None,
     )
 
 

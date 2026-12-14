@@ -92,6 +92,8 @@ class Job(BaseModel):
     location: str | None = None
     url: str | None = None
     description: str | None = None
+    advertised_pay: str | None = Field(default=None, serialization_alias="advertisedPay")
+    advertised_experience: str | None = Field(default=None, serialization_alias="advertisedExperience")
     salary_min: float | None = Field(default=None, serialization_alias="salaryMin")
     salary_max: float | None = Field(default=None, serialization_alias="salaryMax")
     salary_predicted: bool | None = Field(default=None, serialization_alias="salaryPredicted")
@@ -324,6 +326,7 @@ class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
+    explored_posting_count: int | None = Field(default=None, alias="exploredPostingCount")
     excluded_posting_ids: list[str] = Field(default_factory=list, alias="excludedPostingIds", exclude_if=lambda value: not value)
     unreviewed_posting_ids: list[str] = Field(default_factory=list, alias="unreviewedPostingIds", exclude_if=lambda value: not value)
     requested_currency: str | None = Field(default=None, alias="requestedCurrency")
@@ -351,6 +354,9 @@ class Cohort(TypedDict):
     kind: Literal["city", "state", "unstructured"]
     has_more: bool
     cursor: str | None
+    naukri_experience: NotRequired[str]
+    internship_only: NotRequired[bool]
+    naukri_result_goal: NotRequired[int]
 
 
 class Outcome(TypedDict):
@@ -389,6 +395,7 @@ class RetrievalState(TypedDict, total=False):
     provider_progress: dict[str, SourceProgress]
     analysed_job_ids: list[str]
     extracted_evidence: list[dict]
+    review_stopped: bool
     retrieval_stop: str | None
     request: dict
     history: list[Clarification]

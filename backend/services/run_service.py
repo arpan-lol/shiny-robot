@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from backend.services.analysis_service import display_role
 from backend.services.employer_feeds import country_name
+from backend.services.model_budget import ModelBudget, run_model_budget
 from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
@@ -215,6 +216,8 @@ class RunService:
         await self._append(run_id, "activity", {"phase": phase, "message": message}, status=phase)
 
     async def _work(self, run_id: UUID, request: RetrievalRequest) -> None:
+        budget = ModelBudget()
+        budget_token = run_model_budget.set(budget)
         try:
             await self._activity(run_id, "planning", "Planning the search.")
             outcome: dict = {}
@@ -253,6 +256,8 @@ class RunService:
             except psycopg.Error:
                 logger.error("Could not persist failure for run %s", run_id)
         finally:
+            run_model_budget.reset(budget_token)
+            logger.info("Run %s estimated GPT-5 cost: $%.4f", run_id, budget.estimated_usd)
             async with self._changed:
                 self._tasks.pop(run_id, None)
                 self._changed.notify_all()

@@ -76,6 +76,7 @@ def _job_from_row(row: object) -> Job | None:
         source=text(row.get("source")) or "Jooble",
         url=link(row.get("link")),
         description=description,
+        advertised_pay=text(row.get("salary")),
     )
 
 

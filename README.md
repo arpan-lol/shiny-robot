@@ -15,14 +15,14 @@ flowchart TD
     A[Hiring request] --> S[Search]
     S -->|Missing role or market| Q[Ask]
     Q -->|Resume with answers| S
-    S -->|Too few ads and a broader query remains| B[Broaden]
+    S -->|Too few qualifying ads and a broader query remains| B[Broaden]
     B -->|Try another broader query if still short| B
     S -->|Postings ready| X[Analyse]
     B -->|Postings ready| X
     X -->|Findings and citations| R[Market brief]
 ```
 
-**Search** checks whether the request is specific enough, then collects results. **Ask** uses `interrupt()` to wait for answers. The app resumes the same checkpoint thread with `Command(resume=...)`. **Broaden** can try up to two title variants in the same market. Each query starts with fresh provider cursors and adds new ads to the same sample. Once search finishes, the app invokes **Analyse** on that thread with the collected ads.
+**Search** checks whether the request is specific enough, then fetches and reviews ads in rounds. **Ask** uses `interrupt()` to wait for answers. The app resumes the same checkpoint thread with `Command(resume=...)`. **Broaden** can try up to two title variants in the same market. Each query starts with fresh provider cursors and adds new ads to the same sample. **Analyse** turns the evidence saved during review into the brief.
 
 ## Agent tools
 
@@ -58,11 +58,13 @@ Available in **Search** once the planner can identify the role and market. If th
   "location": "Bengaluru",
   "start_date": "2026-11-14",
   "end_date": "2026-12-14",
-  "broader_queries": ["BI Analyst", "Reporting Analyst"]
+  "broader_queries": ["BI Analyst", "Reporting Analyst"],
+  "naukri_experience": null,
+  "internship_only": false
 }
 ```
 
-The tool searches the enabled sources in parallel. These can include SerpApi, Jooble, Greenhouse, Ashby, Lever, and configured Apify Actors. Each adapter receives a query, a market, and a continuation cursor when available. Each returns a page of normalized jobs, the count of unreadable rows, and its next cursor. The graph merges duplicates before counting them toward the target. Broaden reuses the same fetch logic and the alternatives from the original planner call.
+The tool searches the enabled sources in parallel. These can include SerpApi, Jooble, Greenhouse, Ashby, Lever, and configured Apify Actors. Each adapter receives a query, a market, and a continuation cursor when available. It returns a page of normalized jobs, the count of unreadable rows, and its next cursor. Only distinct ads accepted by full review count toward the target. Broaden reuses the same fetch logic and the alternatives from the original planner call.
 
 The search tool returns a graph state update. Here are the plan, one retained job, and the outcome from an example first search.
 
@@ -83,13 +85,21 @@ The search tool returns a graph state update. Here are the plan, one retained jo
       "description": "SQL required. Base salary INR 900,000 to INR 1,200,000 per year."
     }
   },
-  "outcome": {"status": "retrieved", "hasMore": false, "message": "Retrieved 1 of 200 planned postings."}
+  "outcome": {"status": "retrieved", "hasMore": false}
 }
+```
+
+### `record_screening`
+
+Available after a new batch is deduplicated. The model reviews titles and advertised locations and returns only clear exclusions. Every other ad proceeds to full review, including ambiguous cases and ads from a failed screening call.
+
+```json
+{"exclusions": [{"jobId": "j0", "reason": "Senior lead role for an internship request."}]}
 ```
 
 ### `record_evidence`
 
-Available to the model in **Analyse** for each batch. The input contains job descriptions with short IDs such as `j0`. The tool returns one result per ID. Empty evidence fields mean the ad was reviewed and had no evidence for those fields.
+Available to the model during full review of each batch. The input contains job descriptions with short IDs such as `j0`. The tool returns one result per ID. Empty evidence fields mean the ad was reviewed and had no evidence for those fields.
 
 ```json
 {
@@ -168,11 +178,11 @@ The extractor budgets tokens for the prompt, tool schema, and descriptions. Its 
 
 Python merges the batches, counts each skill once per posting, and calculates pay disclosure and annual salary statistics by currency. It also summarizes employer activity, posting recency, and advertised experience. The brief combines those findings with recommendations, a hiring outlook, and a draft job description. A Pydantic report produces the JSON and Markdown versions. The browser receives progress and findings as server-sent events, and Postgres stores the run history and report.
 
-Job sources can return uneven coverage, duplicates, or missing pay. If search ends below target, the brief reports the count it reached. A posting sample can show what employers advertise. Candidate supply and time to fill require other evidence. The live checkpoint is held in memory, so restarting the API interrupts a run waiting for an answer.
+Review continues until the target, provider exhaustion, or the run's exploration and estimated model-spend limits. The brief gives the unique ads explored and reports a shortfall once when applicable. A posting sample can show what employers advertise. Candidate supply and time to fill require other evidence. The live checkpoint is held in memory, so restarting the API interrupts a run waiting for an answer.
 
 ## Run locally
 
-Use Python 3.13, Node.js 22, and Postgres. Copy `.env.example` to `.env`, set `DATABASE_URL` to your Postgres database, and fill the Azure OpenAI deployment, base URL ending in `/openai/v1`, and API key. Set `SCOUT_ANALYSIS_CONTEXT_TOKENS` for a custom Azure deployment alias or an unrecognized model. GPT-5 family limits are set from Azure's published model specifications. Public employer feeds are enabled by default. Supply credentials only for the additional job sources you want to enable.
+Use Python 3.13, Node.js 22, and Postgres. Copy `.env.example` to `.env`, set `DATABASE_URL` to your Postgres database, and fill the Azure OpenAI deployment, base URL ending in `/openai/v1`, and API key. Set `SCOUT_ANALYSIS_CONTEXT_TOKENS` for a custom Azure deployment alias or an unrecognized model. GPT-5 family limits are set from Azure's published model specifications. SerpApi and Naukri are selected by default when configured. Other configured sources can be selected in Settings.
 
 From the repository root:
 

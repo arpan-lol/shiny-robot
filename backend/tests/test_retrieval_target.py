@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 
 from backend.services.analysis_service import TokenBatch
 from backend.services.job_source import JobPage, JobSourceUnavailable
+from backend.services.model_budget import ModelBudget, ModelBudgetExhausted, prepare_model_call, run_model_budget
 from backend.services.parallel_search import SearchProvider
 from backend.services.retrieval_service import RetrievalService
 from backend.types.retrieval import AnalyseRetrieval, Job, StartRetrieval
@@ -65,6 +66,10 @@ class ModelStub:
 
     async def ainvoke(self, messages):
         payload = json.loads(messages[-1][1])
+        if self.tool_name == "record_screening":
+            return AIMessage(content="", tool_calls=[{
+                "id": "screen", "name": self.tool_name, "args": {"exclusions": []},
+            }])
         if self.tool_name == "record_hiring_outlook":
             self.outlook_calls += 1
             assert "can_broaden" not in payload
@@ -95,6 +100,16 @@ class ModelStub:
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
+    def test_budget_does_not_start_a_call_when_input_would_exhaust_allowance(self):
+        budget = ModelBudget(estimated_usd=1.99)
+        token = run_model_budget.set(budget)
+        try:
+            with self.assertRaises(ModelBudgetExhausted):
+                prepare_model_call(ModelStub(), [], [], estimated_input=10_000)
+            self.assertTrue(budget.exhausted)
+        finally:
+            run_model_budget.reset(token)
+
     def test_batch_weight_counts_description_prompt_and_schema(self):
         context = {"role": "Engineer", "markets": ["IN"], "constraints": {}, "retrieved_posting_count": 3}
         ads = [
@@ -186,17 +201,18 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         thread_id = dict(search)["run"]["threadId"]
         events = [item async for item in service.stream(AnalyseRetrieval(threadId=UUID(thread_id), analyse=True))]
         exclusion = ("job_excluded", {"id": "senior", "reason": "Senior role."})
-        self.assertIn(exclusion, events)
-        self.assertLess(events.index(exclusion), next(index for index, (name, _) in enumerate(events) if name == "analysis"))
+        self.assertIn(exclusion, search)
+        self.assertNotIn(exclusion, events)
         report = dict(events)["analysis"]
         self.assertEqual(model.assertions["constraints"]["seniority"], "entry, apprentice")
         self.assertEqual(report["excludedPostingIds"], ["senior"])
         self.assertEqual(report["postingCount"], 1)
+        self.assertEqual(report["exploredPostingCount"], 2)
         self.assertEqual(report["observedDemand"]["postingCount"], 1)
         self.assertEqual(report["salary"]["annualObservations"], [])
         self.assertEqual(report["reportDimensions"]["experienceDistribution"]["postingCount"], 0)
         self.assertEqual([skill["label"] for skill in report["skills"]], ["SQL"])
-        self.assertEqual([payload["label"] for event, payload in events if event == "skill"], ["SQL"])
+        self.assertEqual([payload["label"] for event, payload in search if event == "skill"], ["SQL"])
 
     async def test_fast_page_streams_while_another_provider_is_waiting(self):
         release_slow_source = asyncio.Event()
@@ -232,12 +248,37 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         intake = StartRetrieval(role="Engineer", country="in", targetPostings=target)
         events = dict([item async for item in service.stream(intake)])
         self.assertEqual(events["end"]["status"], "retrieved")
-        self.assertFalse(model.descriptions)
+        self.assertTrue(model.descriptions)
         request = AnalyseRetrieval(threadId=UUID(events["run"]["threadId"]), analyse=True)
         report = dict([item async for item in service.stream(request)])["analysis"]
         self.assertEqual(len(model.descriptions), report["postingCount"])
         self.assertEqual(len(set(model.descriptions)), report["postingCount"])
         return report
+
+    async def test_screened_rows_do_not_fill_the_target_or_receive_full_review(self):
+        class TriageModel(ModelStub):
+            async def ainvoke(self, messages):
+                payload = json.loads(messages[-1][1])
+                if self.tool_name == "record_screening" and len(payload["postings"]) == 2:
+                    return AIMessage(content="", tool_calls=[{
+                        "id": "screen", "name": self.tool_name,
+                        "args": {"exclusions": [{"jobId": "j0", "reason": "Outside the requested market."}]},
+                    }])
+                return await super().ainvoke(messages)
+
+        model = TriageModel()
+        source = SavedPages({None: ([0, 1], "next"), "next": ([0, 2], "stop")})
+        service = RetrievalService(model, source)
+        intake = StartRetrieval(role="Engineer", country="in", targetPostings=2)
+        events = [item async for item in service.stream(intake)]
+        thread_id = dict(events)["run"]["threadId"]
+        analysis = AnalyseRetrieval(threadId=UUID(thread_id), analyse=True)
+        report = dict([item async for item in service.stream(analysis)])["analysis"]
+        self.assertEqual(source.calls, [None, "next"])
+        self.assertEqual(model.descriptions, ["Description 1. SQL required.", "Description 2. SQL required."])
+        self.assertEqual(report["reviewedPostingCount"], 2)
+        self.assertEqual(report["exploredPostingCount"], 3)
+        self.assertEqual(report["excludedPostingIds"], ["job-0"])
 
     async def test_pages_past_old_budget_and_keep_entire_final_page(self):
         pages = {
@@ -264,7 +305,7 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unavailable.calls, [None])
         self.assertEqual(report["reviewedPostingCount"], 137)
         self.assertIn("137 of 200", report["marketPerspective"])
-        self.assertIn("137 of 200", report["markdown"])
+        self.assertEqual(report["markdown"].count("137 of 200"), 1)
 
     async def test_two_broader_queries_keep_earlier_ads_and_stop(self):
         source = SavedPages({

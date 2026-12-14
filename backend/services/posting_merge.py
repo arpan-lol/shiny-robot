@@ -35,6 +35,9 @@ class PostingMerge:
         self._analysed = set(analysed)
         self._index = {key: job_id for job_id, job in jobs.items() for key in _keys(job)}
 
+    def mark_analysed(self, posting_ids: set[str]) -> None:
+        self._analysed.update(posting_ids)
+
     def add(self, row: dict, market: str, provider: str) -> dict | None:
         keys = _keys(row)
         canonical_id = next((self._index[key] for key in keys if key in self._index), row["id"])

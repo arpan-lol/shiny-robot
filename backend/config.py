@@ -36,6 +36,12 @@ def analysis_input_token_limit(model_name: str) -> int:
     return min(budget, GPT5_INPUT_TOKENS) if gpt5 else budget
 
 DEFAULT_TARGET_POSTINGS = 200
+MAX_EXPLORED_TARGET_MULTIPLIER = 5
+GPT5_REFERENCE_RUN_USD = 2.0
+# Published standard GPT-5 rates per million tokens and provider output limit.
+GPT5_REFERENCE_INPUT_USD = 1.25
+GPT5_REFERENCE_OUTPUT_USD = 10.0
+GPT5_OUTPUT_TOKENS = 128_000
 MIN_CLARIFICATION_QUESTIONS = 1
 MAX_CLARIFICATION_QUESTIONS = 3
 MIN_COMPARABLE_PAY_POSTINGS = 2

@@ -424,6 +424,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     </div>
     {copyOutcome && <span className="visually-hidden" role="status">{copyOutcome === 'success' ? 'Report copied.' : 'Could not copy report.'}</span>}
     <p className="run-report-brief">{analysis.brief}</p>
+    {analysis.report?.exploredPostingCount != null && <p className="run-market-perspective">{analysis.report.exploredPostingCount} unique ads explored</p>}
     {analysis.marketPerspective?.trim() && <p className="run-market-perspective">{analysis.marketPerspective}</p>}
     {analysis.observedDemand && <section className="run-report-group observed-demand" aria-labelledby="observed-demand-title">
       <h2 id="observed-demand-title">Observed demand</h2>

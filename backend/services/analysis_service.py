@@ -35,10 +35,12 @@ from backend.config import (
     analysis_input_token_limit,
 )
 from backend.services.model_service import azure_response_headers, without_transport_retries
+from backend.services.model_budget import ModelBudgetExhausted, prepare_model_call
 from backend.services.employer_feeds import country_name
 from backend.services.experience_evidence import recover_requirements
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
+from backend.services.prompts.screening import SCREENING_INSTRUCTIONS
 from backend.services.trace_service import trace_event
 from backend.types.retrieval import (
     AnalysisBrief,
@@ -200,6 +202,54 @@ class ExtractionArguments(BaseModel):
 @tool(args_schema=ExtractionArguments)
 def record_evidence(results: list[PostingResultArguments], outlook: OutlookArguments | None) -> None:
     """Return one extraction result for each supplied job ID."""
+
+
+class ScreeningExclusion(BaseModel):
+    jobId: str
+    reason: str
+
+
+class ScreeningArguments(BaseModel):
+    exclusions: list[ScreeningExclusion]
+
+
+@tool(args_schema=ScreeningArguments)
+def record_screening(exclusions: list[ScreeningExclusion]) -> None:
+    """Exclude only obvious mismatches. Every other ad proceeds to full review."""
+
+
+async def _screen_postings(model: BaseChatModel, batch: list[dict], context: dict) -> dict[str, str]:
+    refs = {f"j{index}": job for index, job in enumerate(batch)}
+    payload = {
+        **{key: context[key] for key in ("role", "markets", "constraints")},
+        "postings": [
+            {"jobId": ref, "title": job["title"], "location": job.get("location")}
+            for ref, job in refs.items()
+        ],
+    }
+    try:
+        await trace_event("screen.input", payload)
+        messages = [("system", SCREENING_INSTRUCTIONS), ("human", _extraction_json(payload))]
+        bound, record = prepare_model_call(model, [record_screening], messages, screen=True)
+        decision = None
+        try:
+            decision = await bound.ainvoke(messages)
+        finally:
+            record(decision)
+        await trace_event("screen.decision", decision)
+        (call,) = decision.tool_calls
+        if call["name"] != record_screening.name:
+            return {}
+        args = ScreeningArguments.model_validate(call["args"])
+    except Exception as error:
+        await trace_event("screen.error", error)
+        return {}
+    excluded = {
+        refs[item.jobId]["id"]: item.reason.strip()
+        for item in args.exclusions if item.jobId in refs and item.reason.strip()
+    }
+    await trace_event("screen.result", {"postingCount": len(batch), "excludedPostings": excluded})
+    return excluded
 
 
 @tool(args_schema=HiringOutlookArguments)
@@ -824,7 +874,9 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object], None])
 def _extraction_payload(batch: dict[str, dict], context: dict, *, partial_description: bool = False) -> dict:
     return {
         "postings": [
-            {"jobId": ref, **{key: job[key] for key in ("title", "location", "description", "cohorts") if key in job}}
+            {"jobId": ref, **{key: job[key] for key in (
+                "title", "location", "description", "cohorts", "advertisedPay", "advertisedExperience",
+            ) if key in job}}
             for ref, job in batch.items()
         ],
         "role": context["role"],
@@ -907,9 +959,6 @@ async def _extract_available(
 ) -> list[Extraction]:
     pending = {f"j{index}": job for index, job in enumerate(jobs)}
     completed = []
-    bound = model.bind_tools(
-        [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
-    )
 
     async def split(reason: str) -> list[Extraction]:
         remaining = list(pending.values())
@@ -987,15 +1036,23 @@ async def _extract_available(
             return await split("local token budget")
 
         messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", serialized)]
+        try:
+            bound, record = prepare_model_call(model, [record_evidence], messages, estimated_input=estimated_tokens)
+        except ModelBudgetExhausted as error:
+            return [*completed, await _incomplete_extraction(pending, context, str(error))]
         await trace_event("analysis.input", payload)
         await trace_event("analysis.token_budget", {
             "estimatedInputTokens": estimated_tokens, "inputLimit": token_batch.limit, "postingCount": len(pending),
         })
         azure_response_headers.set({})
         streamed_rows.clear()
+        decision = None
         try:
-            decision = (await _stream_extraction(bound, messages, publish_item) if on_skills is not None
-                        else await bound.ainvoke(messages))
+            try:
+                decision = (await _stream_extraction(bound, messages, publish_item) if on_skills is not None
+                            else await bound.ainvoke(messages))
+            finally:
+                record(decision)
         except Exception as error:
             kind = _failure_kind(error)
             await trace_event("analysis.error", {"kind": kind, "postings": len(pending), "error": error})
@@ -1138,9 +1195,12 @@ async def _assess_outlook(
         messages = [("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
         azure_response_headers.set({})
         try:
-            decision = await model.bind_tools(
-                [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
-            ).ainvoke(messages)
+            bound, record = prepare_model_call(model, [record_hiring_outlook], messages)
+            decision = None
+            try:
+                decision = await bound.ainvoke(messages)
+            finally:
+                record(decision)
         except Exception as error:
             await trace_event("outlook.error", {"attempt": attempt, "error": error})
             kind = _failure_kind(error)
@@ -1236,10 +1296,6 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         "Pay bands use comparable advertised base pay in the same currency and pay period.",
         "Median and middle 50% use the postings' lower and upper pay bounds separately, with sample quartiles.",
     ]
-    if stop := state.get("retrieval_stop"):
-        assumptions.append(stop)
-    else:
-        assumptions.append("The provider may have further results outside this snapshot.")
     if broader_queries := state.get("tried_queries", [])[1:]:
         assumptions.append("Broader title queries tried: " + ", ".join(broader_queries) + ".")
     counts = state.get("source_attempts") or {
@@ -1252,11 +1308,6 @@ def _run_notes(state: RetrievalState) -> RunNotes:
             for source, count in counts.items()
         ]
         assumptions.append("Source activity for this run: " + ", ".join(attempts) + ".")
-    skipped = [cohort["label"] for cohort in state["cohorts"] if not cohort.get("searched", True)]
-    if skipped:
-        assumptions.append(f"No successful page was retrieved for {', '.join(skipped)}.")
-    if message := outcome.get("message"):
-        assumptions.append(message)
     plan = SearchPlan.model_validate(state["search_plan"]) if "search_plan" in state else None
     return RunNotes(
         postingCount=len(state["jobs"]),
@@ -1810,10 +1861,29 @@ def public_analysis(
     return public
 
 
-async def analyse_postings(
-    model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
-    on_event: Callable[[str, dict], None] | None = None,
-) -> tuple[AnalysisBrief, list[dict]]:
+def _review_context(state: RetrievalState) -> dict:
+    jobs = state["jobs"]
+    context = {
+        "keywords": state["search_keywords"],
+        "role": state.get("request", {}).get("role") or state["search_keywords"],
+        "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
+        "retrieved_posting_count": len(jobs),
+        "constraints": {
+            key: state["request"][key]
+            for key in ("seniority", "workArrangement", "request")
+            if key in state.get("request", {})
+        },
+    }
+    if saved_plan := state.get("search_plan"):
+        plan = SearchPlan.model_validate(saved_plan)
+        context["search_plan"] = {**saved_plan, "datedPostingsInWindow": plan.dated_postings_in_window(jobs)}
+    return context
+
+
+async def review_postings(
+    model: BaseChatModel, state: RetrievalState, *, on_event: Callable[[str, dict], None] | None = None,
+    screen: bool = False,
+) -> list[Extraction]:
     model = without_transport_retries(model)
     jobs = state["jobs"]
     analysed_ids = set(state.get("analysed_job_ids", []))
@@ -1843,20 +1913,7 @@ async def analyse_postings(
         for extraction in previous:
             publish_skills(extraction.skills, seed=True)
     on_skills = publish_skills if on_event is not None else None
-    context = {
-        "keywords": state["search_keywords"],
-        "role": state.get("request", {}).get("role") or state["search_keywords"],
-        "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
-        "retrieved_posting_count": len(jobs),
-        "constraints": {
-            key: state["request"][key]
-            for key in ("seniority", "workArrangement", "request")
-            if key in state.get("request", {})
-        },
-    }
-    if saved_plan := state.get("search_plan"):
-        plan = SearchPlan.model_validate(saved_plan)
-        context["search_plan"] = {**saved_plan, "datedPostingsInWindow": plan.dated_postings_in_window(jobs)}
+    context = _review_context(state)
     emitted_exclusions = {job_id for item in previous for job_id in item.excluded_postings}
     def publish_exclusions(exclusions: dict[str, str]) -> None:
         for job_id, reason in exclusions.items():
@@ -1872,6 +1929,16 @@ async def analyse_postings(
         while offset < len(postings):
             batch = token_batch.next_batch(postings, offset, context)
             offset += len(batch)
+            if screen:
+                excluded = await _screen_postings(model, batch, context)
+                if excluded:
+                    publish_exclusions(excluded)
+                    new_extractions.append(Extraction(
+                        skills=[], pay=[], batch_has_postings=False, excluded_postings=excluded,
+                    ))
+                    batch = [job for job in batch if job["id"] not in excluded]
+                if not batch:
+                    continue
             new_extractions.extend(await _extract_available(
                 model, batch, context, on_skills=on_skills, on_excluded=publish_exclusions, token_batch=token_batch,
             ))
@@ -1881,9 +1948,21 @@ async def analyse_postings(
     for result in previous:
         result.failed_posting_ids = [job_id for job_id in result.failed_posting_ids if job_id not in recovered]
 
+    return extractions
+
+
+async def analyse_postings(
+    model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
+    on_event: Callable[[str, dict], None] | None = None,
+) -> tuple[AnalysisBrief, list[dict]]:
+    model = without_transport_retries(model)
+    jobs = state["jobs"]
+    context = _review_context(state)
+    extractions = await review_postings(model, state, on_event=on_event)
     excluded = {job_id for item in extractions for job_id in item.excluded_postings if job_id in jobs}
     retrieved_count = len(jobs)
-    jobs = {job_id: job for job_id, job in jobs.items() if job_id not in excluded}
+    failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids if job_id in jobs}
+    jobs = {job_id: job for job_id, job in jobs.items() if job_id not in excluded and job_id not in failed_posting_ids}
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, skills=True)
@@ -1893,7 +1972,6 @@ async def analyse_postings(
              "jobId": finding.evidence[0].job_id, "postingCount": len(finding.evidence)}
             for finding in skills
         ]})
-    failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids if job_id in jobs}
     salary = _salary(
         [item for result in extractions for item in result.pay],
         [item for result in extractions for item in result.pay_disclosures],
@@ -1905,17 +1983,9 @@ async def analyse_postings(
     outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
     outlook_failed = bool(failed_posting_ids and outlook is None)
     notes = _run_notes({**state, "jobs": jobs})
-    if excluded:
-        notes.assumptions.append(
-            f"Excluded {_postings(len(excluded))} from {retrieved_count} retrieved ads because their role or seniority differed."
-        )
-    if failed_posting_ids:
-        notes.assumptions.append(
-            f"Analysis could not read all the text for {_postings(len(failed_posting_ids))}. Findings use the material that could be read."
-        )
-        if not jobs.keys() - failed_posting_ids:
-            raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
-    reviewed = {job_id: job for job_id, job in jobs.items() if job_id not in failed_posting_ids}
+    if failed_posting_ids and not jobs:
+        raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
+    reviewed = jobs
     experience = _overall_experience(extractions, reviewed)
     if len(posting_batches) > 1:
         payload = _combined_findings(context, skills, salary, jobs, experience, failed_posting_ids, role=role)
@@ -1934,11 +2004,12 @@ async def analyse_postings(
         )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
+        exploredPostingCount=retrieved_count,
         excludedPostingIds=sorted(excluded),
         unreviewedPostingIds=sorted(failed_posting_ids),
         requestedCurrency=state.get("request", {}).get("currency"),
-        reviewedPostingCount=len(jobs) - len(failed_posting_ids),
-        brief=_summary(role, notes, reviewed_count=len(jobs) - len(failed_posting_ids)),
+        reviewedPostingCount=len(jobs),
+        brief=_summary(role, notes, reviewed_count=len(jobs)),
         skills=skills,
         reportDimensions=_report_dimensions(extractions, reviewed, experience),
         salary=salary,
@@ -1956,15 +2027,9 @@ async def analyse_postings(
     )
     brief.consultant_brief = _consultant_brief(brief, role, notes)
     brief.market_perspective = _market_perspective(brief, role)
-    if excluded:
+    if (plan := notes.search_plan) and len(jobs) < plan.target_postings:
         brief.market_perspective = (
-            f"{len(jobs)} of {retrieved_count} retrieved postings matched the hiring request. "
-            + brief.market_perspective
-        )
-    if (plan := notes.search_plan) and retrieved_count < plan.target_postings:
-        brief.market_perspective = (
-            f"Retrieved {retrieved_count} of {plan.target_postings} planned postings. "
-            if excluded else f"Partial brief based on {len(jobs)} of {plan.target_postings} planned postings. "
+            f"This brief covers {len(jobs)} of {plan.target_postings} planned postings. "
         ) + brief.market_perspective
     brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
     brief.markdown = _markdown(brief, jobs)

@@ -9,6 +9,7 @@ from http import HTTPStatus
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 
+from backend.services.employer_feeds import country_name
 from backend.services.job_source import JobPage, JobSourceError, JobSourceUnavailable
 from backend.services.trace_service import trace_event, trace_is_active
 from backend.types.retrieval import Cohort, Job
@@ -40,6 +41,8 @@ class SerpApiClient:
             "gl": country,
             "q": f"{keywords} in {location}" if location else keywords,
         }
+        if location and cohort["kind"] != "unstructured":
+            params["location"] = f"{location}, {country_name(country.upper())}"
         if cursor:
             params["next_page_token"] = cursor
         document = await _get_json(params)

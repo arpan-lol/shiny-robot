@@ -22,6 +22,8 @@ SOURCE_LABELS = {
     f"Apify · {NAUKRI_ACTOR}": "Naukri · Apify",
 }
 
+DEFAULT_SEARCH_SOURCES = frozenset({"SerpApi", f"Apify · {NAUKRI_ACTOR}"})
+
 
 async def retrieval_controller() -> RetrievalService:
     # Initialize on the event loop so concurrent requests share one checkpointer.
@@ -56,4 +58,6 @@ def _configured_retrieval() -> RetrievalService:
     database_url = os.getenv("DATABASE_URL", "").strip()
     trace_store = TraceStore(database_url) if database_url else None
     model = configured_search_model(trace_enabled=trace_store is not None)
-    return RetrievalService(model, source, trace_store=trace_store, additional_sources=providers)
+    return RetrievalService(
+        model, source, trace_store=trace_store, additional_sources=providers, default_sources=DEFAULT_SEARCH_SOURCES,
+    )

@@ -7,7 +7,7 @@ import RunHistory from './RunHistory';
 import CurrencyPicker from './CurrencyPicker';
 
 type ScoutSource = { id: string; label: string; available: boolean; enabled: boolean };
-const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources';
+const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources.v2';
 const TARGET_PREF_KEY = 'talent-market-scout.scout.targetPostings';
 
 async function loadSearchSettings(): Promise<{ sources: ScoutSource[]; defaultTargetPostings: number }> {

@@ -4,6 +4,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, nullcontext
 from datetime import datetime, timezone
+from math import ceil
 from typing import Literal
 from uuid import uuid4
 
@@ -17,11 +18,14 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from backend import public_errors
-from backend.config import MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS
-from backend.services.analysis_service import AnalysisError, analyse_postings
+from backend.config import (
+    MAX_CLARIFICATION_QUESTIONS, MAX_EXPLORED_TARGET_MULTIPLIER, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS,
+)
+from backend.services.analysis_service import AnalysisError, Extraction, analyse_postings, review_postings
 from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobPage, JobSource
 from backend.services.model_service import azure_response_headers
+from backend.services.model_budget import prepare_model_call, run_model_budget
 from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity
 from backend.services.posting_merge import PostingMerge
 from backend.services.prompts.search import SEARCH_INSTRUCTIONS
@@ -69,6 +73,8 @@ class SearchToolKeywords(BaseModel):
     start_date: str
     end_date: str
     broader_queries: list[str]
+    naukri_experience: Literal["0-1", "1-3", "3-5", "5-10", "10+"] | None = None
+    internship_only: bool = False
 
 
 class SearchToolTerms(SearchToolKeywords):
@@ -132,10 +138,14 @@ def _selected_cohorts(places: list[SearchPlace]) -> list[Cohort]:
     return cohorts
 
 
-def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
+def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider], default_sources: frozenset[str]):
     def selected_providers(state: RetrievalState) -> list[SearchProvider]:
         selected = state.get("request", {}).get("sources")
-        return providers if selected is None else [provider for provider in providers if provider.name in selected]
+        names = default_sources if selected is None else selected
+        return [provider for provider in providers if provider.name in names]
+
+    def can_review_more(plan: SearchPlan, explored: int, reviewed: int) -> bool:
+        return reviewed < plan.target_postings and explored < plan.target_postings * MAX_EXPLORED_TARGET_MULTIPLIER
 
     async def fetch_to_target(
         state: RetrievalState, plan: SearchPlan, cohorts: list[Cohort], keywords: str,
@@ -147,11 +157,16 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             name: {"unavailable": True}
             for name, item in state.get("provider_progress", {}).items() if item.get("unavailable")
         }
-        merge = PostingMerge(state.get("jobs", {}), [])
+        merge = PostingMerge(state.get("jobs", {}), state.get("analysed_job_ids", []))
         cohorts = [cohort.copy() for cohort in cohorts]
         by_label = {cohort["label"]: cohort for cohort in cohorts}
         errors = list(state.get("source_errors", []))
         successful = any(cohort.get("searched") for cohort in cohorts)
+        evidence = [Extraction.model_validate(item) for item in state.get("extracted_evidence", [])]
+        reviewed = {job_id for item in evidence for job_id in item.reviewed_posting_ids}
+        excluded = {job_id for item in evidence for job_id in item.excluded_postings}
+        attempted = set(state.get("analysed_job_ids", []))
+        review_stopped = False
 
         def accept_page(provider: SearchProvider, cohort: Cohort, page: JobPage) -> None:
             nonlocal successful
@@ -168,12 +183,12 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             updates = {}
             for job in page.jobs:
                 row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
-                if update := merge.add(row, market, provider.name):
+                if (update := merge.add(row, market, provider.name)) and update["id"] not in excluded:
                     updates[update["id"]] = update
             for payload in updates.values():
                 writer(payload)
 
-        while len(merge.jobs) < plan.target_postings and has_search_capacity(providers, cohorts, progress):
+        while can_review_more(plan, len(merge.jobs), len(reviewed)) and has_search_capacity(providers, cohorts, progress):
             before = len(merge.jobs)
             results = await fetch_parallel(providers, keywords, cohorts, progress, accept_page)
             for provider, result in zip(providers, results, strict=True):
@@ -184,17 +199,42 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
                 "keywords": keywords, "targetPostings": plan.target_postings,
                 "uniqueBefore": before, "uniqueAfter": len(merge.jobs), "progress": progress,
             })
+            if len(merge.jobs) == before or model is None:
+                continue
+            try:
+                evidence = await review_postings(model, {
+                    **state, "jobs": merge.jobs, "cohorts": cohorts,
+                    "search_keywords": plan.keywords, "search_plan": plan.model_dump(mode="json"),
+                    "analysed_job_ids": list(attempted),
+                    "extracted_evidence": [item.model_dump(mode="json") for item in evidence],
+                }, on_event=lambda name, payload: writer({name: payload}), screen=True)
+            except AnalysisError as error:
+                await trace_event("analysis.review_stopped", error)
+                review_stopped = True
+                break
+            attempted.update(merge.jobs)
+            merge.mark_analysed(attempted)
+            reviewed = {job_id for item in evidence for job_id in item.reviewed_posting_ids}
+            excluded = {job_id for item in evidence for job_id in item.excluded_postings}
+            budget = run_model_budget.get()
+            await trace_event("search.reviewed", {
+                "exploredPostingCount": len(merge.jobs), "reviewedPostingCount": len(reviewed),
+                "excludedPostingCount": len(excluded), "targetPostings": plan.target_postings,
+                "estimatedModelUsd": budget.estimated_usd if budget is not None else None,
+            })
+            if (budget is not None and budget.exhausted) or (not reviewed and len(excluded) < len(attempted)):
+                review_stopped = True
+                break
 
         count = len(merge.jobs)
         if count:
             status = "retrieved"
         else:
             status = "empty" if successful else "failed"
-        if count < plan.target_postings:
-            stop = f"Retrieved {count} of {plan.target_postings} planned postings."
-        else:
-            stop = f"Retrieved {count} distinct postings against a target of {plan.target_postings}."
-        await trace_event("search.completed", {"uniquePostings": count, "targetPostings": plan.target_postings, "stop": stop})
+        await trace_event("search.completed", {
+            "uniquePostings": count, "reviewedPostingCount": len(reviewed), "targetPostings": plan.target_postings,
+            "reviewStopped": review_stopped,
+        })
         previous_attempts = state.get("source_attempts", {})
         attempts = {
             name: previous_attempts.get(name, 0) + progress.get(name, {}).get("attempts", 0)
@@ -206,13 +246,17 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             "source_attempts": attempts,
             "source_errors": list(dict.fromkeys(errors)),
             "tried_queries": [*state.get("tried_queries", []), keywords],
-            "retrieval_stop": stop,
+            "retrieval_stop": None,
             "search_keywords": plan.keywords,
             "search_plan": plan.model_dump(mode="json"),
             "cohorts": cohorts,
             "jobs": merge.jobs,
+            "analysed_job_ids": list(attempted),
+            "extracted_evidence": [item.model_dump(mode="json") for item in evidence],
+            "review_stopped": review_stopped,
+            **({"model_token_rate_limit": state["model_token_rate_limit"]} if "model_token_rate_limit" in state else {}),
             "questions": [],
-            "outcome": _outcome(status, message=" ".join([stop, *dict.fromkeys(errors)])),
+            "outcome": _outcome(status),
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
@@ -238,6 +282,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             keywords: str, start_date: str, end_date: str,
             broader_queries: list[str],
             country: str | None = None, location: str | None = None,
+            naukri_experience: str | None = None, internship_only: bool = False,
         ) -> RetrievalState:
             """Retrieve job listings using the selected role keywords and requested market."""
             plan = SearchPlan(
@@ -262,7 +307,16 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
                 if not any(provider.source.supports_country(terms.country) for provider in providers):
                     raise ValueError("The configured source does not support this search country.")
                 cohorts = [_cohort(terms.country, request.location or terms.location)]
-            result = await fetch_to_target(state, plan, cohorts, plan.keywords)
+            for cohort in cohorts:
+                if naukri_experience is not None:
+                    cohort["naukri_experience"] = naukri_experience
+                if internship_only:
+                    cohort["internship_only"] = True
+            token_limit = (azure_response_headers.get() or {}).get("x-ratelimit-limit-tokens", "")
+            fetch_state = state
+            if token_limit.isdecimal() and int(token_limit) > 0:
+                fetch_state = {**state, "model_token_rate_limit": int(token_limit)}
+            result = await fetch_to_target(fetch_state, plan, cohorts, plan.keywords)
             return {**result, "broader_queries": queries}
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
@@ -278,11 +332,13 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         await trace_event("search.input", payload)
         azure_response_headers.set({})
         try:
-            decision = await model.bind_tools(
-                list(choices.values()), tool_choice="required", strict=True, parallel_tool_calls=False,
-            ).ainvoke(
-                [("system", SEARCH_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
-            )
+            messages = [("system", SEARCH_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
+            bound, record = prepare_model_call(model, list(choices.values()), messages)
+            decision = None
+            try:
+                decision = await bound.ainvoke(messages)
+            finally:
+                record(decision)
         except Exception as error:
             await trace_event("search.error", error)
             if getattr(error, "status_code", None) in {401, 403, 404}:
@@ -304,9 +360,6 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             if result:
                 return {"questions": [field["label"] for field in result], "clarification_fields": result}
             return {"questions": [], "outcome": _outcome("failed", message=public_errors.SEARCH_FAILED)}
-        token_limit = (azure_response_headers.get() or {}).get("x-ratelimit-limit-tokens", "")
-        if token_limit.isdecimal() and int(token_limit) > 0:
-            result["model_token_rate_limit"] = int(token_limit)
         return result
 
     def ask(state: RetrievalState) -> RetrievalState:
@@ -331,7 +384,8 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         if not 0 <= next_query < len(state.get("broader_queries", [])):
             return END
         plan = SearchPlan.model_validate(state["search_plan"])
-        if len(state["jobs"]) >= plan.target_postings:
+        reviewed = {job_id for item in state.get("extracted_evidence", []) for job_id in item["reviewed_posting_ids"]}
+        if state.get("review_stopped") or not can_review_more(plan, len(state["jobs"]), len(reviewed)):
             return END
         # Reset query-specific cursors, but preserve source-wide rejections.
         progress = {
@@ -343,7 +397,14 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
     async def broaden(state: RetrievalState) -> RetrievalState:
         query = state["broader_queries"][len(state["tried_queries"]) - 1]
         await trace_event("search.broadened", {"keywords": query, "previousQueries": state["tried_queries"]})
-        return await fetch_to_target(state, SearchPlan.model_validate(state["search_plan"]), state["cohorts"], query)
+        plan = SearchPlan.model_validate(state["search_plan"])
+        reviewed = {job_id for item in state.get("extracted_evidence", []) for job_id in item["reviewed_posting_ids"]}
+        cohorts = state["cohorts"]
+        indian_markets = sum(cohort["country"] == "in" for cohort in cohorts)
+        if indian_markets:
+            per_market = ceil((plan.target_postings - len(reviewed)) / indian_markets)
+            cohorts = [{**cohort, "naukri_result_goal": per_market} if cohort["country"] == "in" else cohort for cohort in cohorts]
+        return await fetch_to_target(state, plan, cohorts, query)
 
     def after_search(state: RetrievalState) -> Literal["Ask", "Broaden", "__end__"]:
         return "Ask" if state.get("questions") else after_fetch(state)
@@ -397,15 +458,22 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 
 class RetrievalService:
     def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None, *,
-                 additional_sources: list[SearchProvider] | None = None):
+                 additional_sources: list[SearchProvider] | None = None, default_sources: frozenset[str] | None = None):
         providers = ([SearchProvider("SerpApi", source)] if source else [])
         self._providers = [*providers, *(additional_sources or [])]
-        self._graph = _build_graph(model, self._providers)
+        self._default_sources = (self.source_ids() & default_sources) if default_sources is not None else self.source_ids()
+        # A deployment with only optional sources can still search.
+        if not self._default_sources:
+            self._default_sources = self.source_ids()
+        self._graph = _build_graph(model, self._providers, frozenset(self._default_sources))
         self._trace_store = trace_store
         self._running: set[str] = set()
 
     def source_ids(self) -> set[str]:
         return {provider.name for provider in self._providers}
+
+    def default_source_ids(self) -> set[str]:
+        return self._default_sources.copy()
 
     async def stream(
         self, request: RetrievalRequest, raw_request: dict | None = None, *,

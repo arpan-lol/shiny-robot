@@ -59,8 +59,9 @@ async def list_runs(runs: Runs):
 @router.get("/sources")
 async def list_sources(retrieval: Retrieval):
     available = retrieval.source_ids()
+    enabled = retrieval.default_source_ids()
     return {"defaultTargetPostings": DEFAULT_TARGET_POSTINGS, "sources": [
-        {"id": source, "label": label, "available": source in available, "enabled": source in available}
+        {"id": source, "label": label, "available": source in available, "enabled": source in enabled}
         for source, label in SOURCE_LABELS.items()
     ]}
 
