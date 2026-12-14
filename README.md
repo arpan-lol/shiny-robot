@@ -1,4 +1,4 @@
-# Talent Market Scout | Talent Market Scout
+# Talent Market Scout
 
 Hiring teams need to know what comparable employers ask for, what they advertise for pay, and how to position a new role. That usually means reading dozens of job ads by hand. Talent Market Scout takes a role and location, searches public job sources, and produces a hiring brief with links back to the ads.
 

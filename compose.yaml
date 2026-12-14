@@ -3,13 +3,13 @@ services:
     image: postgres:18-alpine3.22
     restart: unless-stopped
     environment:
-      POSTGRES_USER: talent-market-scout
-      POSTGRES_DB: talent-market-scout
+      POSTGRES_USER: ${SCOUT_DB_USER:-scout}
+      POSTGRES_DB: ${SCOUT_DB_NAME:-scout}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
     volumes:
       - db_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U talent-market-scout -d talent-market-scout"]
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
 
   api:
     build:
@@ -20,7 +20,7 @@ services:
       - path: provider.env
         format: raw
     environment:
-      DATABASE_URL: postgresql://talent-market-scout:${POSTGRES_PASSWORD}@db:5432/talent-market-scout
+      DATABASE_URL: postgresql://${SCOUT_DB_USER:-scout}:${POSTGRES_PASSWORD}@db:5432/${SCOUT_DB_NAME:-scout}
     depends_on:
       db:
         condition: service_healthy
@@ -36,7 +36,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${TALENT_MARKET_SCOUT_PORT:?Set TALENT_MARKET_SCOUT_PORT in the deployment environment}:80"
+      - "127.0.0.1:${SCOUT_PORT:?Set SCOUT_PORT in the deployment environment}:80"
 
 volumes:
   db_data:
