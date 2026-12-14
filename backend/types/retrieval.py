@@ -378,4 +378,5 @@ class RetrievalState(TypedDict, total=False):
     outcome: Outcome
     action: Literal["search", "analyse"]
     analysis: dict | None
+    auto_refine: bool
     analysis_error: str | None

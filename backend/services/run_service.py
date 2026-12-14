@@ -17,7 +17,7 @@ from backend.services.employer_feeds import country_name
 from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
-    AnalyseRetrieval, AnswerQuestions, ClarificationAnswer, ClarificationField, LoadMore, RerunRetrieval,
+    AnalyseRetrieval, AnswerQuestions, ClarificationAnswer, ClarificationField, LoadMore,
     RetrievalRequest, StartRetrieval,
 )
 
@@ -251,7 +251,7 @@ class RunService:
             if outcome.get("status") not in {"retrieved", "empty"}:
                 await self._activity(run_id, "failed", outcome.get("message") or "The search could not be completed.")
                 return
-            await self._analyse_and_expand(run_id)
+            await self._complete_analysis(run_id)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -265,57 +265,31 @@ class RunService:
                 self._tasks.pop(run_id, None)
                 self._changed.notify_all()
 
-    async def _analyse_and_expand(self, run_id: UUID) -> None:
-        while True:
-            await self._activity(run_id, "analysing", "Reading the retrieved postings.")
-            report = None
-            outcome: dict = {}
-            async for event, payload in self.retrieval.stream(AnalyseRetrieval(threadId=run_id, analyse=True)):
-                if event == "analysis":
-                    report = payload
-                elif event == "end":
-                    outcome = payload
-                elif event == "activity":
-                    await self._append(run_id, event, payload, status=payload["phase"])
-                elif event in {"skill", "skills"}:
-                    await self._append(run_id, event, payload)
+    async def _complete_analysis(self, run_id: UUID) -> None:
+        report = None
+        outcome: dict = {}
+        request = AnalyseRetrieval(threadId=run_id, analyse=True)
+        async for event, payload in self.retrieval.stream(request, auto_refine=True):
+            if event == "analysis":
+                report = payload
+            elif event == "end":
+                outcome = payload
+            elif event == "activity":
+                await self._append(run_id, event, payload, status=payload["phase"])
+            elif event in {"job", "skill", "skills"}:
+                await self._append(run_id, event, payload)
 
-            if report is None or outcome.get("status") != "analysed":
-                await self._append(run_id, "end", outcome)
-                await self._activity(run_id, "failed", outcome.get("message") or "The brief could not be completed.")
-                return
-            reason = report.get("moreEvidenceReason")
-            broader = report.get("broaderKeywords")
-            next_request = None
-            next_message = None
-            if outcome.get("canBroaden") and broader:
-                next_request = RerunRetrieval(threadId=run_id, rerun=True)
-                next_message = f"Broadening the search to {broader}."
-            elif outcome.get("hasMore") and reason:
-                next_request = LoadMore(threadId=run_id, loadMore=True)
-                next_message = reason
-            if next_request is None:
-                await self._append(run_id, "analysis", report)
-                await self._append(run_id, "end", outcome)
-                reviewed = report.get("reviewedPostingCount", report["postingCount"])
-                message = "The market brief is ready."
-                if reviewed < report["postingCount"]:
-                    message = f"The brief covers {reviewed} of {report['postingCount']} retrieved postings."
-                await self._activity(run_id, "completed", message)
-                return
-
-            await self._activity(run_id, "searching", next_message)
-            async for event, payload in self.retrieval.stream(next_request):
-                if event == "end":
-                    outcome = payload
-                elif event in {"activity", "job"}:
-                    await self._append(run_id, event, payload, status=payload["phase"] if event == "activity" else None)
-            if outcome.get("status") not in {"retrieved", "empty"}:
-                # The reviewed sample remains usable even if an extra provider call fails.
-                await self._append(run_id, "analysis", report)
-                await self._append(run_id, "end", {**outcome, "hasMore": False})
-                await self._activity(run_id, "completed", "The brief uses the previously retrieved postings.")
-                return
+        if report is None or outcome.get("status") != "analysed":
+            await self._append(run_id, "end", outcome)
+            await self._activity(run_id, "failed", outcome.get("message") or "The brief could not be completed.")
+            return
+        await self._append(run_id, "analysis", report)
+        await self._append(run_id, "end", outcome)
+        reviewed = report.get("reviewedPostingCount", report["postingCount"])
+        message = outcome.get("message") or "The market brief is ready."
+        if not outcome.get("message") and reviewed < report["postingCount"]:
+            message = f"The brief covers {reviewed} of {report['postingCount']} retrieved postings."
+        await self._activity(run_id, "completed", message)
 
     async def events(self, run_id: UUID, last_id: int) -> AsyncIterator[StoredEvent]:
         while True:
