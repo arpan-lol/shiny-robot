@@ -419,11 +419,7 @@ body {
   overflow-wrap: anywhere;
 }
 
-.scout label:focus-within {
-  color: var(--accent);
-}
-
-.scout :focus-visible {
+.scout :focus-visible:not(:is(input:not([type="checkbox"]), textarea, select)) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
