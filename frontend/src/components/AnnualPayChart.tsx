@@ -40,10 +40,10 @@ export default function AnnualPayChart({ currency, observations, postings, openP
   const axisFormat = useMemo(() => new Intl.NumberFormat(locale, { style: 'currency', currency, notation: 'compact' }), [currency, locale]);
   const maxValue = Math.max(0, ...valid.flatMap((item) => item.kind === 'range' ? [item.minimum!, item.maximum!] : [amountOf(item)!]));
   const maxDomain = maxValue > 0 ? maxValue * 1.08 : 1;
-  const top = 12, bottom = 208, left = Math.max(72, ...Array.from({ length: 7 }, (_, index) => axisFormat.format(maxDomain * index / 6).length * 7 + 18));
+  const top = 18, bottom = 312, left = Math.max(108, ...Array.from({ length: 7 }, (_, index) => axisFormat.format(maxDomain * index / 6).length * 10.5 + 27));
   const columnWidth = 48;
   const width = left + Math.max(1, valid.length) * columnWidth + 8;
-  const height = bottom + 16;
+  const height = bottom + 24;
   const baseY = useMemo(() => scaleLinear().domain([0, maxDomain]).range([bottom, top]), [maxDomain]);
   const yScale = transform.rescaleY(baseY);
   const ticks = yScale.ticks(6);
@@ -125,10 +125,10 @@ export default function AnnualPayChart({ currency, observations, postings, openP
             if (event.key === 'Home') { event.preventDefault(); resetZoom(); }
             else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); if (svgRef.current && zoomRef.current) select(svgRef.current).call(zoomRef.current.translateBy, 0, (event.key === 'ArrowUp' ? 1 : -1) * (bottom - top) / 6); }
           }}>
-            <defs><clipPath id={`annual-pay-clip-${encodeURIComponent(currency)}`}><rect x={left} y={top} width={width - left} height={bottom - top} /></clipPath></defs>
-            {ticks.map((tick) => <line className="annual-pay-gridline" key={tick} x1={left} x2={width} y1={yScale(tick)} y2={yScale(tick)} />)}
+            <defs><clipPath id={`annual-pay-clip-${encodeURIComponent(currency)}`}><rect x={left + scrollLeft} y={top} width={Math.max(0, width - left - scrollLeft)} height={bottom - top} /></clipPath></defs>
             <g clipPath={`url(#annual-pay-clip-${encodeURIComponent(currency)})`}>
-              <line className="annual-pay-baseline" x1={left} x2={width} y1={yScale(0)} y2={yScale(0)} />
+              {ticks.map((tick) => <line className="annual-pay-gridline" key={tick} x1={left + scrollLeft} x2={width} y1={yScale(tick)} y2={yScale(tick)} />)}
+              <line className="annual-pay-baseline" x1={left + scrollLeft} x2={width} y1={yScale(0)} y2={yScale(0)} />
               {valid.map((item, index) => {
                 const x = left + index * columnWidth + columnWidth / 2;
                 const value = amountOf(item) ?? 0;
@@ -152,7 +152,6 @@ export default function AnnualPayChart({ currency, observations, postings, openP
               })}
             </g>
             <g className="annual-pay-sticky-axis" transform={`translate(${scrollLeft},0)`} aria-hidden="true">
-              <rect x="0" y="0" width={left} height={height} />
               <text className="annual-pay-axis-title" transform={`translate(13 ${(top + bottom) / 2}) rotate(-90)`}>Annual advertised pay</text>
               {ticks.map((tick) => <text className="annual-pay-tick" key={tick} x={left - 7} y={yScale(tick) + 4} textAnchor="end">{axisFormat.format(tick)}</text>)}
             </g>
