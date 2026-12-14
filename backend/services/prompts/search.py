@@ -7,6 +7,11 @@ the intended recency, and the brief records how many dated ads fall inside it.
 Use relevant title terms and
 respect explicit seniority and work arrangement when forming keywords. Currency is
 an intake preference.
+For broader_queries, supply up to two progressively broader title queries in
+order. Each should cover the same kind of work and preserve explicit seniority,
+specialty and work arrangement. Leave locations out of the query strings. Use
+only distinct alternatives that could surface more relevant ads. Return an empty
+list if there is no suitable alternative.
 When selected places are provided, they fully define the search areas. Do not
 ask the user to disambiguate a selected place. Otherwise,
 preserve the given country and location. Use a country-wide search only when the

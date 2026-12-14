@@ -17,7 +17,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from backend import public_errors
-from backend.config import MAX_CLARIFICATION_QUESTIONS, MIN_CLARIFICATION_QUESTIONS
+from backend.config import MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS
 from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobSource
@@ -68,6 +68,7 @@ class SearchToolKeywords(BaseModel):
     start_date: str
     end_date: str
     target_postings: int
+    broader_queries: list[str]
 
 
 class SearchToolTerms(SearchToolKeywords):
@@ -137,20 +138,24 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         return providers if selected is None else [provider for provider in providers if provider.name in selected]
 
     async def fetch_to_target(
-        state: RetrievalState, plan: SearchPlan, cohorts: list[Cohort],
+        state: RetrievalState, plan: SearchPlan, cohorts: list[Cohort], keywords: str,
     ) -> RetrievalState:
         providers = selected_providers(state)
         writer = get_stream_writer()
-        writer({"activity": {"phase": "searching", "message": f"Searching for {plan.keywords}."}})
-        progress = {}
-        merge = PostingMerge({}, [])
+        writer({"activity": {"phase": "searching", "message": f"Searching for {keywords}."}})
+        progress = {
+            name: {"unavailable": True}
+            for name, item in state.get("provider_progress", {}).items() if item.get("unavailable")
+        }
+        merge = PostingMerge(state.get("jobs", {}), [])
+        cohorts = [cohort.copy() for cohort in cohorts]
         by_label = {cohort["label"]: cohort for cohort in cohorts}
-        errors: list[str] = []
-        successful = False
+        errors = list(state.get("source_errors", []))
+        successful = any(cohort.get("searched") for cohort in cohorts)
 
         while len(merge.jobs) < plan.target_postings and has_search_capacity(providers, cohorts, progress):
             before = len(merge.jobs)
-            results = await fetch_parallel(providers, plan.keywords, cohorts, progress)
+            results = await fetch_parallel(providers, keywords, cohorts, progress)
             for provider, result in zip(providers, results, strict=True):
                 if result.progress.get("attempts"):
                     progress[provider.name] = result.progress
@@ -171,7 +176,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             for payload in updates.values():
                 writer(payload)
             await trace_event("search.pass", {
-                "keywords": plan.keywords, "targetPostings": plan.target_postings,
+                "keywords": keywords, "targetPostings": plan.target_postings,
                 "uniqueBefore": before, "uniqueAfter": len(merge.jobs), "progress": progress,
             })
 
@@ -181,13 +186,21 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         else:
             status = "empty" if successful else "failed"
         if count < plan.target_postings:
-            stop = f"Retrieved {count} of {plan.target_postings} planned postings. The enabled sources had no further usable pages."
+            stop = f"Retrieved {count} of {plan.target_postings} planned postings."
         else:
             stop = f"Retrieved {count} distinct postings against a target of {plan.target_postings}."
         await trace_event("search.completed", {"uniquePostings": count, "targetPostings": plan.target_postings, "stop": stop})
+        previous_attempts = state.get("source_attempts", {})
+        attempts = {
+            name: previous_attempts.get(name, 0) + progress.get(name, {}).get("attempts", 0)
+            for name in previous_attempts.keys() | progress.keys()
+        }
         return {
-            "provider_calls": sum(item.get("attempts", 0) for item in progress.values()),
+            "provider_calls": sum(attempts.values()),
             "provider_progress": progress,
+            "source_attempts": attempts,
+            "source_errors": list(dict.fromkeys(errors)),
+            "tried_queries": [*state.get("tried_queries", []), keywords],
             "retrieval_stop": stop,
             "search_keywords": plan.keywords,
             "search_plan": plan.model_dump(mode="json"),
@@ -218,22 +231,32 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         @tool(args_schema=schema)
         async def search_jobs(
             keywords: str, start_date: str, end_date: str, target_postings: int,
+            broader_queries: list[str],
             country: str | None = None, location: str | None = None,
         ) -> RetrievalState:
             """Retrieve job listings using the selected role keywords and requested market."""
             plan = SearchPlan(keywords=keywords, startDate=start_date, endDate=end_date, targetPostings=target_postings)
             if plan.end_date > today:
                 raise ValueError("The planned end date cannot be in the future.")
-            await trace_event("search.plan", plan.model_dump(mode="json"))
+            variants = {}
+            original = " ".join(plan.keywords.casefold().split())
+            for query in broader_queries:
+                query = " ".join(query.split())
+                if query and query.casefold() != original:
+                    variants.setdefault(query.casefold(), query)
+            queries = list(variants.values())[:MAX_SEARCH_BROADENINGS]
+            await trace_event("search.plan", {**plan.model_dump(mode="json"), "broaderQueries": queries})
             if request.places:
-                return await fetch_to_target(state, plan, _selected_cohorts(request.places))
-            terms = SearchTerms(keywords=keywords, country=country_code(country), location=location)
-            if request.country is not None and terms.country != request.country:
-                raise ValueError("Search country must match the selected country.")
-            if not any(provider.source.supports_country(terms.country) for provider in providers):
-                raise ValueError("The configured source does not support this search country.")
-            area = _cohort(terms.country, request.location or terms.location)
-            return await fetch_to_target(state, plan, [area])
+                cohorts = _selected_cohorts(request.places)
+            else:
+                terms = SearchTerms(keywords=keywords, country=country_code(country), location=location)
+                if request.country is not None and terms.country != request.country:
+                    raise ValueError("Search country must match the selected country.")
+                if not any(provider.source.supports_country(terms.country) for provider in providers):
+                    raise ValueError("The configured source does not support this search country.")
+                cohorts = [_cohort(terms.country, request.location or terms.location)]
+            result = await fetch_to_target(state, plan, cohorts, plan.keywords)
+            return {**result, "broader_queries": queries}
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
         intake = request.model_dump(exclude_none=True, exclude_defaults=True)
@@ -293,8 +316,27 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             "clarification_fields": [],
         }
 
-    def after_search(state: RetrievalState) -> Literal["Ask", "__end__"]:
-        return "Ask" if state.get("questions") else END
+    def after_fetch(state: RetrievalState) -> Literal["Broaden", "__end__"]:
+        next_query = len(state.get("tried_queries", [])) - 1
+        if not 0 <= next_query < len(state.get("broader_queries", [])):
+            return END
+        plan = SearchPlan.model_validate(state["search_plan"])
+        if len(state["jobs"]) >= plan.target_postings:
+            return END
+        # Reset query-specific cursors, but preserve source-wide rejections.
+        progress = {
+            name: {"unavailable": True}
+            for name, item in state["provider_progress"].items() if item.get("unavailable")
+        }
+        return "Broaden" if has_search_capacity(selected_providers(state), state["cohorts"], progress) else END
+
+    async def broaden(state: RetrievalState) -> RetrievalState:
+        query = state["broader_queries"][len(state["tried_queries"]) - 1]
+        await trace_event("search.broadened", {"keywords": query, "previousQueries": state["tried_queries"]})
+        return await fetch_to_target(state, SearchPlan.model_validate(state["search_plan"]), state["cohorts"], query)
+
+    def after_search(state: RetrievalState) -> Literal["Ask", "Broaden", "__end__"]:
+        return "Ask" if state.get("questions") else after_fetch(state)
 
     async def analyse(state: RetrievalState) -> RetrievalState:
         if state.get("analysis") is not None:
@@ -331,10 +373,12 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
     return (
         StateGraph(RetrievalState)
         .add_node("Search", search)
+        .add_node("Broaden", broaden)
         .add_node("Ask", ask)
         .add_node("Analyse", analyse)
         .add_conditional_edges(START, next_action)
         .add_conditional_edges("Search", after_search)
+        .add_conditional_edges("Broaden", after_fetch)
         .add_edge("Ask", "Search")
         .add_edge("Analyse", END)
         .compile(checkpointer=InMemorySaver())

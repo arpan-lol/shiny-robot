@@ -374,6 +374,10 @@ class SourceProgress(TypedDict, total=False):
 
 
 class RetrievalState(TypedDict, total=False):
+    broader_queries: list[str]
+    tried_queries: list[str]
+    source_attempts: dict[str, int]
+    source_errors: list[str]
     clarification_fields: list[dict]
     provider_calls: int
     provider_progress: dict[str, SourceProgress]

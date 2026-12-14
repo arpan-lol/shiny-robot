@@ -98,6 +98,7 @@
   background: #e6f1f1;
   color: var(--accent, #07515c);
   font-size: .85rem;
+  cursor: pointer;
 }
 
 .market-selected-locations span { font-size: 1.1em; }

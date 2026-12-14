@@ -687,7 +687,11 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
         </article>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
-      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
+      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">
+        {[...run.skills]
+          .sort((first, second) => second.postingCount - first.postingCount)
+          .map((skill) => <SkillBadge key={skill.key} skill={skill} />)}
+      </ul>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}
     <PostingDialog postings={sourcePicker?.postings ?? run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id, quote: sourcePicker?.evidence?.find((item) => item.jobId === id)?.quote, findingId: sourcePicker?.target }); }} />

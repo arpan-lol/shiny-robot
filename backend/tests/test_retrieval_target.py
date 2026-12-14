@@ -21,7 +21,7 @@ class SavedPages:
     async def page(self, keywords, cohort):
         cursor = cohort["cursor"]
         self.calls.append(cursor)
-        page = self.responses[cursor]
+        page = self.responses.get((keywords, cursor), self.responses.get(cursor))
         if isinstance(page, Exception):
             raise page
         ids, next_cursor = page
@@ -33,8 +33,9 @@ class SavedPages:
 
 
 class ModelStub:
-    def __init__(self, target):
+    def __init__(self, target, broader_queries=()):
         self.target = target
+        self.broader_queries = list(broader_queries)
         self.descriptions = []
         self.outlook_calls = 0
 
@@ -58,6 +59,7 @@ class ModelStub:
             "id": "plan", "name": "search_jobs", "args": {
                 "keywords": "Engineer", "country": "in", "location": None,
                 "start_date": today, "end_date": today, "target_postings": self.target,
+                "broader_queries": self.broader_queries,
             },
         }])
 
@@ -80,8 +82,8 @@ class ModelStub:
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
-    async def execute(self, target, *sources):
-        model = ModelStub(target)
+    async def execute(self, target, *sources, broader_queries=()):
+        model = ModelStub(target, broader_queries)
         service = RetrievalService(model, None, additional_sources=[
             SearchProvider(str(index), source) for index, source in enumerate(sources)
         ])
@@ -120,3 +122,16 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["reviewedPostingCount"], 137)
         self.assertIn("137 of 200", report["marketPerspective"])
         self.assertIn("137 of 200", report["markdown"])
+
+    async def test_two_broader_queries_keep_earlier_ads_and_stop(self):
+        source = SavedPages({
+            ("Engineer", None): (range(2), None),
+            ("Backend Engineer", None): (range(1, 3), None),
+            ("Backend Developer", None): (range(2, 4), None),
+        })
+        report = await self.execute(
+            5, source, broader_queries=["engineer", "Backend Engineer", "Backend Developer", "Software Developer"],
+        )
+        self.assertEqual(source.calls, [None, None, None])
+        self.assertIn("4 of 5", report["marketPerspective"])
+        self.assertIn("Backend Engineer, Backend Developer", " ".join(report["runNotes"]["assumptions"]))

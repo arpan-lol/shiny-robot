@@ -1149,11 +1149,16 @@ def _run_notes(state: RetrievalState) -> RunNotes:
         assumptions.append(stop)
     else:
         assumptions.append("The provider may have further results outside this snapshot.")
-    if progress := state.get("provider_progress"):
+    if broader_queries := state.get("tried_queries", [])[1:]:
+        assumptions.append("Broader title queries tried: " + ", ".join(broader_queries) + ".")
+    counts = state.get("source_attempts") or {
+        source: item.get("attempts", 0) for source, item in state.get("provider_progress", {}).items()
+    }
+    if counts:
         attempts = [
-            f"{source}: {item.get('attempts', 0)} "
+            f"{source}: {count} "
             f"{'market/query passes' if source == 'Employer feeds' else 'request attempts'}"
-            for source, item in progress.items()
+            for source, count in counts.items()
         ]
         assumptions.append("Source activity for this run: " + ", ".join(attempts) + ".")
     skipped = [cohort["label"] for cohort in state["cohorts"] if not cohort.get("searched", True)]

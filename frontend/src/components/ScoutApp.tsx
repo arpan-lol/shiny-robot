@@ -4,6 +4,7 @@ import type { ScoutIntake } from '../services/sse.service';
 import { listRuns, startRun, type RunSummary } from '../services/runs.service';
 import { LocationSearch, MarketMap } from './MarketMap';
 import RunHistory from './RunHistory';
+import CurrencyPicker from './CurrencyPicker';
 
 type ScoutSource = { id: string; label: string; available: boolean; enabled: boolean };
 const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources';
@@ -173,7 +174,7 @@ export default function ScoutApp() {
                   <option value="hybrid">Hybrid</option>
                   <option value="remote">Remote</option>
                 </select></label>
-                <label>Currency<input name="currency" defaultValue="INR" /></label>
+                <CurrencyPicker />
               </fieldset>
             </fieldset>
             <p className="intake-or">or singleton prompt</p>
@@ -197,10 +198,14 @@ export default function ScoutApp() {
           {!sourcesLoaded && <p role="status">Loading sources…</p>}
           {sourcesError && <p className="run-inline-message run-inline-error" role="alert">{sourcesError}</p>}
           <ul className="scout-source-list">{sources.map((source) => <li key={source.id}>
-            <label className={!source.available ? 'source-unavailable' : ''}>
-              <input type="checkbox" checked={selectedSources.includes(source.id)} disabled={!source.available || !sourcesLoaded}
-                onChange={(event) => changeSources(event.currentTarget.checked ? [...selectedSources, source.id] : selectedSources.filter((id) => id !== source.id))} />
-              <span>{source.label}</span>{!source.available && <small>Unavailable</small>}
+            <label className="scout-source-row">
+              <span>{source.label}{!source.available && <small>Unavailable</small>}</span>
+              <span className="scout-source-switch">
+                <input type="checkbox" role="switch" checked={selectedSources.includes(source.id)}
+                  disabled={!source.available || !sourcesLoaded}
+                  onChange={(event) => changeSources(event.currentTarget.checked ? [...selectedSources, source.id] : selectedSources.filter((id) => id !== source.id))} />
+                <span className="scout-source-track" aria-hidden="true" />
+              </span>
             </label>
           </li>)}</ul>
           <button type="button" className="scout-primary" onClick={() => setSettingsOpen(false)}>Done</button>
