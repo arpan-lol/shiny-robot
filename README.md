@@ -4,25 +4,31 @@ Hiring teams need to know what comparable employers ask for, what they advertise
 
 ![Talent Market Scout homepage with the hiring request form and interactive location map](assets/homepage.png)
 
-[Open Talent Market Scout](https://j.arpantaneja.dev/)
+**Enter a role and location.** Talent Market Scout reviews live job ads and gives you a cited brief on hiring demand, pay, and skills, plus a draft job description you can share!
 
 ## How the agent runs
 
-A LangGraph node does work. An edge moves the run to the next node, sometimes based on what the previous node found. The same run carries the hiring request, any answers, the search plan, and the deduplicated ads.
+![Architecture diagram showing Search, the Ask clarification loop, up to two Broaden attempts, and the handoff to Analyse](assets/architecture.png)
 
-```mermaid
-flowchart TD
-    A[Hiring request] --> S[Search]
-    S -->|Missing role or market| Q[Ask]
-    Q -->|Resume with answers| S
-    S -->|Too few qualifying ads and a broader query remains| B[Broaden]
-    B -->|Try another broader query if still short| B
-    S -->|Postings ready| X[Analyse]
-    B -->|Postings ready| X
-    X -->|Findings and citations| R[Market brief]
-```
+### Highlights
 
-**Search** checks whether the request is specific enough, then fetches and reviews ads in rounds. **Ask** uses `interrupt()` to wait for answers. The app resumes the same checkpoint thread with `Command(resume=...)`. **Broaden** can try up to two title variants in the same market. Each query starts with fresh provider cursors and adds new ads to the same sample. **Analyse** turns the evidence saved during review into the brief.
+- **Search driven by relevant results.** The agent deduplicates results across sources, screens obvious mismatches from titles and locations, and broadens the title only when the current query runs out of pages and too few ads have passed review.
+- **Parallel extraction under a shared budget.** The app fetches from enabled sources concurrently and runs up to three extraction batches sized by token count within a round, adjusting to Azure quota and sharing one estimated $2 model budget per run.
+ - **Clarification in the same run.** When the role or market is ambiguous, LangGraph pauses and sends questions to the browser, then resumes the same run with the answers to avoid searching the wrong market.
+- **Live results and early finish.** SSE shows ads as pages arrive and remove rejected cards as they are reviewed, while the user can finish the brief with the evidence already collected.
+- **Citations.** Findings link back to the original ads, and Postgres stores run events and model traces so reviewers can inspect the evidence or replay saved ads without calling the job APIs again.
+- **infographic dashboard.** Get an interactive dashboard with salary charts, an experience breakdown, and the skills employers ask for most, plus a hiring outlook and a job description ready to hand off.
+
+## Screenshots
+![Matching roles for electrical and embedded systems engineers in India, with evidence highlighted on the job cards](assets/matching-roles.png)
+
+![Market brief with observed demand, hiring outlook, and recommendations](assets/market-brief.png)
+
+![Skills with citations and a breakdown of minimum experience requirements](assets/experience-brief.png)
+
+![Annual advertised salary ranges by job posting](assets/pay-chart.png)
+
+---
 
 ## Agent tools
 
@@ -172,13 +178,7 @@ Available in **Analyse** when findings span multiple batches and there is eviden
 
 The tool arguments become the outlook in the brief after validation. A directional outlook needs supporting citations.
 
-## From evidence to brief
-
-The extractor budgets tokens for the prompt, tool schema, and descriptions. Its estimated input ceiling is 70% of the configured model context, subject to the model's input maximum and any lower deployment quota reported by Azure. Python compares returned IDs with the input and retries missing or conflicting rows without resending accepted ones. The trace records coverage and estimated input size, and the brief includes IDs that still lack a result.
-
-Python merges the batches, counts each skill once per posting, and calculates pay disclosure and annual salary statistics by currency. It also summarizes employer activity, posting recency, and advertised experience. The brief combines those findings with recommendations, a hiring outlook, and a draft job description. A Pydantic report produces the JSON and Markdown versions. The browser receives progress and findings as server-sent events, and Postgres stores the run history and report.
-
-Review continues until the target, provider exhaustion, or the run's exploration and estimated model-spend limits. The brief gives the unique ads explored and reports a shortfall once when applicable. A posting sample can show what employers advertise. Candidate supply and time to fill require other evidence. The live checkpoint is held in memory, so restarting the API interrupts a run waiting for an answer.
+---
 
 ## Run locally
 
@@ -217,4 +217,9 @@ This writes `brief.json` and `brief.md`, including any clarification in the run 
 
 Enter **Data Analyst** and select **Bengaluru**. Talent Market Scout can start searching immediately. It collects ads for that title, then tries a related title such as **BI Analyst** if the first query falls short. The brief shows recurring skills, what employers disclosed about pay, and the suggested job description. Open a citation to read the supporting ad.
 
-For the clarification path, enter **Engineer in Texas** as a hiring request. If asked for the specialty and city, answer **Civil Engineer in Austin**. The same run resumes and searches that market.
+For the clarification path, enter **Engineer in India** as a hiring request. When asked for the specialty, answer **Electrical and Embedded Systems Engineer**. The same run resumes and searches India.
+
+## Saved samples
+
+- **Software Engineer in Delhi** went straight to search and reviewed 164 relevant ads. [Request](samples/software-engineer-delhi/request.md) · [Markdown](samples/software-engineer-delhi/brief.md) · [JSON](samples/software-engineer-delhi/brief.json)
+- **Electrical and Embedded Systems Engineer in India** paused to ask for the specialty and reviewed 58 relevant ads after resuming. [Request and answer](samples/electrical-and-embedded-systems-engineer-india/request.md) · [Markdown](samples/electrical-and-embedded-systems-engineer-india/brief.md) · [JSON](samples/electrical-and-embedded-systems-engineer-india/brief.json)
