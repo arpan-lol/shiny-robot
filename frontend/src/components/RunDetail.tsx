@@ -167,17 +167,9 @@ function postingHighlights(analysis?: MarketAnalysis | null): PostingHighlights 
   }
 
   analysis.skills.forEach((item) => addSkill(item, findingId('skill', item.label)));
-  analysis.hiringPatterns.forEach((item) => addEvidence(item.evidence, findingId('pattern', item.label)));
   analysis.salary.groups.forEach((group, index) => addEvidence(group.evidence, findingId('pay', index)));
   if (analysis.salary.disclosure) addEvidence(analysis.salary.disclosure.evidence, findingId('disclosure', 0));
-  analysis.reportDimensions?.workArrangements.forEach((item, index) => addEvidence(item.evidence, findingId('arrangement', index)));
-  analysis.reportDimensions?.qualifications.forEach((item, index) => {
-    addEvidence(item.requiredEvidence, findingId('qualification-required', index));
-    addEvidence(item.preferredEvidence, findingId('qualification-preferred', index));
-  });
-  analysis.reportDimensions?.experienceByRoleLevel?.forEach((item, index) => addEvidence(item.evidence, findingId('experience', index)));
   if (analysis.hiringOutlook?.evidence) addEvidence(analysis.hiringOutlook.evidence, findingId('outlook', 0));
-  analysis.recommendations?.titles.forEach((item, index) => addEvidence(item.evidence, findingId('title', index)));
 
   const terms = [...skillFindings.keys()].sort((left, right) => right.length - left.length)
     .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -256,6 +248,10 @@ function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () =
   </button>;
 }
 
+function ClipboardIcon() {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg>;
+}
+
 function CitationList({ matched, evidence, openPosting, target, label, onShowSources, className = 'report-evidence' }: { matched: RunPosting[]; evidence: Evidence[]; openPosting?: OpenPosting; target: string; label: string; onShowSources: (sources: RunPosting[], label: string) => void; className?: string }) {
   const listRef = useRef<HTMLUListElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
@@ -312,107 +308,105 @@ function EvidenceList({ evidence, postings, openPosting, target, label, onShowSo
 function FindingRow({ label, evidence, postings, openPosting, target, onShowSources }: { label: string; evidence: Evidence[]; postings: RunPosting[]; openPosting?: OpenPosting; target: string; onShowSources: (sources: RunPosting[], label: string) => void }) {
   const matched = openPosting ? postings.filter((posting) => evidence.some(({ jobId }) => jobId === posting.id)) : [];
   return <article className="report-finding report-finding-row" id={target} tabIndex={-1}>
-    <div className="finding-row-content">
-      <h3>{label}</h3>
-      {matched.length > 0 && <CitationList matched={matched} evidence={evidence} openPosting={openPosting} target={target} label={label} onShowSources={onShowSources} className="finding-row-sources" />}
-    </div>
+    <h3>{label}</h3>
+    {matched.length > 0 && <CitationList matched={matched} evidence={evidence} openPosting={openPosting} target={target} label={label} onShowSources={onShowSources} className="finding-row-sources" />}
   </article>;
 }
 
-function PayDistribution({ group }: { group: MarketAnalysis['salary']['groups'][number] }) {
-  const [showDetails, setShowDetails] = useState(true);
-  const currencyFormat = new Intl.NumberFormat(group.currency === 'INR' ? 'en-IN' : undefined, { style: 'currency', currency: group.currency, minimumFractionDigits: 0, maximumFractionDigits: 2 });
-  const format = (amount: number) => currencyFormat.format(amount);
-  const formatHeadline = (amount: number) => {
-    if (group.currency === 'INR' && amount >= 10000000) {
-      return `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 }).format(amount / 10000000)} crore`;
-    }
-    if (group.currency === 'INR' && amount >= 100000) {
-      return `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 }).format(amount / 100000)} lakh`;
-    }
-    return currencyFormat.format(amount);
+type AnnualPayObservation = NonNullable<MarketAnalysis['salary']['annualObservations']>[number];
+
+function annualObservationValue(observation: AnnualPayObservation) {
+  const { minimum, maximum, kind } = observation;
+  if (kind === 'minimum') return minimum;
+  if (kind === 'maximum') return maximum;
+  if (kind === 'midpoint' && minimum !== null && maximum !== null) return (minimum + maximum) / 2;
+  return minimum ?? maximum;
+}
+
+function isPlottableAnnualObservation(observation: AnnualPayObservation) {
+  const { minimum, maximum, kind } = observation;
+  if (kind === 'range') return minimum !== null && maximum !== null && Number.isFinite(minimum) && Number.isFinite(maximum) && minimum > 0 && maximum >= minimum;
+  if (kind === 'minimum') return minimum !== null && Number.isFinite(minimum) && minimum > 0;
+  if (kind === 'maximum') return maximum !== null && Number.isFinite(maximum) && maximum > 0;
+  const value = annualObservationValue(observation);
+  return value !== null && Number.isFinite(value) && value > 0;
+}
+
+function AnnualPayChart({ currency, observations, postings, openPosting }: { currency: string; observations: AnnualPayObservation[]; postings: RunPosting[]; openPosting?: OpenPosting }) {
+  const postingById = new Map(postings.map((posting) => [posting.id, posting]));
+  const valid = observations.filter(isPlottableAnnualObservation);
+  const locale = currency === 'INR' ? 'en-IN' : undefined;
+  const format = new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 });
+  const axisFormat = new Intl.NumberFormat(locale, { style: 'currency', currency, notation: 'compact' });
+  const maxValue = Math.max(0, ...valid.flatMap((observation) => observation.kind === 'range' ? [observation.minimum!, observation.maximum!] : [annualObservationValue(observation)!]));
+  const magnitude = maxValue > 0 ? 10 ** Math.floor(Math.log10(maxValue)) : 1;
+  const normalized = maxValue / magnitude;
+  const tickStep = (normalized <= 2 ? 0.5 : normalized <= 5 ? 1 : 2) * magnitude;
+  const tickCount = Math.ceil(maxValue / tickStep);
+  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => index * tickStep);
+  const left = Math.max(64, ...ticks.map((tick) => axisFormat.format(tick).length * 7 + 16)), top = 12, bottom = 208, columnWidth = 48;
+  const width = left + Math.max(1, valid.length) * columnWidth + 8;
+  const y = (amount: number) => bottom - (amount / (tickCount * tickStep || 1)) * (bottom - top);
+  const payLabels = { range: 'Range', fixed: 'Fixed', minimum: 'Minimum only', maximum: 'Maximum only', midpoint: 'Midpoint' };
+  const markKinds = new Set(valid.map(({ kind }) => kind));
+  const annualAmount = (item: AnnualPayObservation) => {
+    const value = format.format(annualObservationValue(item)!);
+    if (item.kind === 'minimum') return `at least ${value}`;
+    if (item.kind === 'maximum') return `up to ${value}`;
+    if (item.kind === 'range') return `${value}–${format.format(item.maximum!)}`;
+    return item.kind === 'midpoint' ? `${value} midpoint` : value;
   };
-  const observedRange = `${format(group.minimum)}–${format(group.maximum)}`;
-  const typicalRange = group.lowerBoundDistribution && group.upperBoundDistribution
-    ? `${formatHeadline(group.lowerBoundDistribution.median)}–${formatHeadline(group.upperBoundDistribution.median)}`
-    : null;
-  const intervals = [
-    ['Starting offers', group.lowerBoundDistribution],
-    ['Top offers', group.upperBoundDistribution],
-  ] as const;
-  const availableIntervals = intervals.flatMap(([label, distribution]) => distribution ? [{ label, distribution }] : []);
-  const axisMinimum = Math.min(...availableIntervals.map(({ distribution }) => distribution.q1));
-  const axisMaximum = Math.max(...availableIntervals.map(({ distribution }) => distribution.q3));
-  const axisRange = axisMaximum - axisMinimum;
-  const axisPosition = (amount: number) => axisRange ? `${((amount - axisMinimum) / axisRange) * 100}%` : '50%';
-  return <>
-    <p className="pay-typical"><strong>{typicalRange ? 'Typical advertised pay' : 'Advertised range'}</strong><span>{typicalRange ? `${typicalRange} per ${group.period}` : `${observedRange} per ${group.period}`}</span></p>
-    {showDetails && availableIntervals.length > 0 && <div className="pay-distributions">
-      <div className="pay-interval-chart" role="img" aria-label={`Middle 50% of advertised pay per ${group.period}. ${availableIntervals.map(({ label, distribution }) => `${label}: ${format(distribution.q1)} to ${format(distribution.q3)}, middle value ${format(distribution.median)}`).join('. ')}.`}>
-        <p className="report-count">Middle 50% of advertised amounts · Dot marks the median</p>
-        {availableIntervals.map(({ label, distribution }) => <div className="pay-interval-row" key={label}>
-          <span className="pay-interval-label">{label}</span>
-          <span className="pay-interval-track" aria-hidden="true">
-            <span className="pay-interval-range" style={{ left: axisPosition(distribution.q1), width: `${axisRange ? ((distribution.q3 - distribution.q1) / axisRange) * 100 : 0}%` }} />
-            <span className="pay-interval-median" style={{ left: axisPosition(distribution.median) }} />
-          </span>
-          <span className="pay-interval-values">{format(distribution.q1)}–{format(distribution.q3)}</span>
-        </div>)}
+  return <section className="annual-pay-group" aria-labelledby={`annual-pay-${encodeURIComponent(currency)}`}>
+    <h3 id={`annual-pay-${encodeURIComponent(currency)}`}>{currency} per year</h3>
+    {valid.length > 0 && <>
+      <ul className="annual-pay-legend" aria-label="Pay mark legend">
+        {([...markKinds]).map((kind) => <li key={kind}><span className={`annual-pay-symbol is-${kind}`} aria-hidden="true" />{payLabels[kind]}</li>)}
+        {valid.some(({ estimated }) => estimated) && <li><span className="annual-pay-symbol is-estimated" aria-hidden="true" />Estimated annual amount</li>}
+      </ul>
+      <div className="annual-pay-scroll">
+        <svg className="annual-pay-svg" role="img" aria-label={`Annual advertised pay in ${currency} by job posting`} width={width} height={bottom + 16} viewBox={`0 0 ${width} ${bottom + 16}`} xmlns="http://www.w3.org/2000/svg">
+          <text className="annual-pay-axis-title" transform={`translate(13 ${(top + bottom) / 2}) rotate(-90)`}>Annual advertised pay</text>
+          {ticks.map((tick) => <g key={tick}><line className="annual-pay-gridline" x1={left} x2={width} y1={y(tick)} y2={y(tick)} /><text className="annual-pay-tick" x={left - 7} y={y(tick) + 4} textAnchor="end">{axisFormat.format(tick)}</text></g>)}
+          <line className="annual-pay-baseline" x1={left} x2={width} y1={bottom} y2={bottom} />
+          {valid.map((item, index) => {
+            const x = left + index * columnWidth + columnWidth / 2, value = annualObservationValue(item) ?? 0, low = item.kind === 'range' ? item.minimum! : value, high = item.kind === 'range' ? item.maximum! : value, posting = postingById.get(item.jobId);
+            return <g className={`annual-pay-mark is-${item.kind}${item.estimated ? ' is-estimated' : ''}`} key={item.jobId}><title>{`${posting?.employer ?? 'Posting'} · ${annualAmount(item)} per year${item.estimated ? ' (estimated)' : ''}`}</title>
+              {item.kind === 'range' && <><line x1={x} x2={x} y1={y(high)} y2={y(low)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={y(high)} y2={y(high)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={y(low)} y2={y(low)} /></>}
+              {item.kind === 'fixed' && <circle cx={x} cy={y(low)} r="5" />}
+              {item.kind === 'minimum' && <path d={`M ${x} ${y(low) - 6} l 7 12 h -14 z`} />}
+              {item.kind === 'maximum' && <path d={`M ${x - 7} ${y(high) - 6} h 14 l -7 12 z`} />}
+              {item.kind === 'midpoint' && <path d={`M ${x} ${y(low) - 6} l 6 6 -6 6 -6 -6 z`} />}
+            </g>;
+          })}
+        </svg>
+        <div className="annual-pay-posting-labels" style={{ minWidth: width, paddingInlineStart: left }}>
+          {valid.map((item) => {
+            const posting = postingById.get(item.jobId);
+            const employer = posting?.employer ?? 'Source posting';
+            const label = `${employer} · ${annualAmount(item)} per year${item.estimated ? ' (estimated)' : ''}`;
+            const content = <>{posting?.logoUrl && <img src={posting.logoUrl} alt="" />}<span>{employer}</span></>;
+            return <span className="annual-pay-posting-label-slot" style={{ width: columnWidth }} key={item.jobId} title={label}>
+              {posting && openPosting
+                ? <button type="button" className="annual-pay-posting-label source-citation" aria-label={label} onClick={() => openPosting(item.jobId, item.quote)}>{content}</button>
+                : <span className="annual-pay-posting-label" aria-label={label}>{content}</span>}
+            </span>;
+          })}
+        </div>
       </div>
-    </div>}
-    {availableIntervals.length > 0 && <button type="button" className="pay-detail-toggle" aria-expanded={showDetails} onClick={() => setShowDetails((open) => !open)}>{showDetails ? 'Hide range details' : 'Show range details'}</button>}
-    {showDetails && availableIntervals.length > 0 && <p className="report-count">Full advertised range · {observedRange}</p>}
-  </>;
+      <p className="annual-pay-x-title">Job postings</p>
+    </>}
+  </section>;
 }
 
-function PayDisclosureChart({ disclosure }: { disclosure: NonNullable<MarketAnalysis['salary']['disclosure']> }) {
-  const { reviewedPostingCount, disclosedPostingCount, comparablePostingCount } = disclosure;
-  if (!reviewedPostingCount) return null;
-  const segments = [
-    { label: 'Comparable pay', count: comparablePostingCount, tone: 'comparable' },
-    { label: 'Pay disclosed, not comparable', count: disclosedPostingCount - comparablePostingCount, tone: 'disclosed' },
-    { label: 'No pay found', count: reviewedPostingCount - disclosedPostingCount, tone: 'missing' },
-  ];
-  return <div className="pay-disclosure-chart">
-    <p className="pay-disclosure-line">{disclosedPostingCount} of {reviewedPostingCount} ads disclosed pay</p>
-    <div className="pay-disclosure-bar" aria-hidden="true">{segments.map(({ count, tone }) => <span key={tone} className={tone} style={{ flexGrow: count }} />)}</div>
-    <ul className="pay-disclosure-strip" aria-label="Pay disclosure counts">{segments.map(({ label, count, tone }) => (
-      <li key={tone}><span className={tone} aria-hidden="true" /><strong>{count}</strong> {label}</li>
-    ))}</ul>
-  </div>;
-}
-
-function PayDisclosureQuotes({ analysis, postings, openPosting, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; onShowSources: (sources: RunPosting[], label: string) => void }) {
-  const evidence = analysis.salary.disclosure?.evidence ?? [];
-  const comparableJobIds = new Set(analysis.salary.groups.flatMap((group) => group.evidence.map(({ jobId }) => jobId)));
-  if (!evidence.length) return null;
-  return <ul className="pay-disclosure-quotes" aria-label="Quoted pay disclosures">{evidence.map((item, index) => {
-    const posting = postings.find(({ id }) => id === item.jobId);
-    const unused = !comparableJobIds.has(item.jobId);
-    const label = posting ? `${posting.employer}${posting.title ? ` · ${posting.title}` : ''}` : 'Source posting';
-    const target = findingId('disclosure', index);
-    return <li id={target} tabIndex={-1} key={`${item.jobId}-${index}`}>
-      {unused && <span className="disclosure-unused">Not used in a comparable group</span>}
-      <blockquote>{item.quote}</blockquote>
-      {posting && <EvidenceList evidence={[item]} postings={[posting]} openPosting={openPosting} target={target} label={label} onShowSources={onShowSources} />}
-    </li>;
-  })}</ul>;
-}
-
-function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources, runId }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void; runId: string }) {
+function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
   const [copyMessage, setCopyMessage] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(analysis.markdown ?? '');
-  const [jobDescription, setJobDescription] = useState(analysis.jobDescription ?? '');
-  const jobDescriptionStorageKey = `talent-market-scout-run-job-description:${runId}`;
-  const [editingJobDescription, setEditingJobDescription] = useState(false);
   const [jobDescriptionMessage, setJobDescriptionMessage] = useState('');
   const reportRef = useRef<HTMLElement>(null);
   const previousFindingPositions = useRef(new Map<string, DOMRect>());
   const findingTransitions = useRef(new Map<HTMLElement, Animation>());
   const findingRowsClass = `finding-rows${hideCitations ? ' is-uncited' : ''}`;
   const toggleReportCitations = () => {
-    const rows = reportRef.current?.querySelectorAll<HTMLElement>('.skills-report .report-finding-row, .hiring-patterns-report .report-finding-row') ?? [];
+    const rows = reportRef.current?.querySelectorAll<HTMLElement>('.skills-report .report-finding-row') ?? [];
     previousFindingPositions.current = new Map(Array.from(rows, (row) => [row.id, row.getBoundingClientRect()]));
     toggleCitations();
   };
@@ -421,7 +415,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     if (!report) return;
     for (const transition of findingTransitions.current.values()) transition.cancel();
     findingTransitions.current.clear();
-    const items = Array.from(report.querySelectorAll<HTMLElement>('.skills-report .report-finding-row, .hiring-patterns-report .report-finding-row'));
+    const items = Array.from(report.querySelectorAll<HTMLElement>('.skills-report .report-finding-row'));
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const duration = Number.parseFloat(getComputedStyle(report).getPropertyValue('--queue-motion-ms'));
       for (const item of items) {
@@ -441,45 +435,30 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     }
     previousFindingPositions.current.clear();
   }, [hideCitations]);
-  useEffect(() => { setDraft(analysis.markdown ?? ''); setEditing(false); }, [analysis.markdown]);
-  useEffect(() => {
-    let local = null;
-    try { local = localStorage.getItem(jobDescriptionStorageKey); }
-    catch { /* Editing and copying still work when browser storage is unavailable. */ }
-    setJobDescription(local ?? analysis.jobDescription ?? '');
-    setEditingJobDescription(false);
-    setJobDescriptionMessage('');
-  }, [jobDescriptionStorageKey, analysis.jobDescription]);
-  const updateJobDescription = (value: string) => {
-    setJobDescription(value);
-    setJobDescriptionMessage('');
-    try { localStorage.setItem(jobDescriptionStorageKey, value); }
-    catch { setJobDescriptionMessage('Browser storage is unavailable. Copy the draft before closing this page.'); }
-  };
   const copyMarkdown = async () => {
     if (!analysis.markdown) return;
-    try { await navigator.clipboard.writeText(draft); setCopyMessage('Copied Markdown'); }
+    try { await navigator.clipboard.writeText(analysis.markdown); setCopyMessage('Copied Markdown'); }
     catch { setCopyMessage('Could not copy Markdown'); }
   };
   const copyJobDescription = async () => {
-    if (!jobDescription) return;
-    try { await navigator.clipboard.writeText(jobDescription); setJobDescriptionMessage('Copied job description'); }
+    if (!analysis.jobDescription) return;
+    try { await navigator.clipboard.writeText(analysis.jobDescription); setJobDescriptionMessage('Copied job description'); }
     catch { setJobDescriptionMessage('Could not copy job description'); }
   };
-  const renderFinding = (item: { label: string; evidence: { jobId: string; quote: string }[]; postingCount?: number; confidence?: 'High' | 'Medium' | 'Low' }, key: string) => <article className="report-finding" id={key} tabIndex={-1} key={key}>
-    <h4>{item.label}</h4>
-    {item.postingCount !== undefined && <p className="report-count">Used in {item.postingCount} {item.postingCount === 1 ? 'job ad' : 'job ads'}</p>}
-    <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={key} label={item.label} onShowSources={onShowSources} />
-  </article>;
-  const outlookJobIds = new Set((analysis.hiringOutlook?.evidence ?? []).map(({ jobId }) => jobId));
-  const outlookPatternSupport = analysis.hiringPatterns.map((pattern) => ({
-    label: pattern.label,
-    count: new Set(pattern.evidence.map(({ jobId }) => jobId).filter((jobId) => outlookJobIds.has(jobId))).size,
-  })).filter(({ count }) => count > 0);
-  const outlookPostingCount = outlookJobIds.size;
-  const experienceRows = analysis.reportDimensions?.experienceByRoleLevel ?? [];
-  const experienceMaximum = Math.max(0, ...experienceRows.map(({ maximumYears }) => maximumYears));
-  const experiencePosition = (years: number) => experienceMaximum ? (years / experienceMaximum) * 100 : 0;
+  const openJobDescriptionInDocs = async () => {
+    const docsTab = window.open('https://docs.new', '_blank');
+    if (docsTab) docsTab.opener = null;
+    try {
+      await navigator.clipboard.writeText(analysis.jobDescription ?? '');
+      setJobDescriptionMessage(docsTab
+        ? 'Google Docs opened. Paste the job description to add it.'
+        : 'Job description copied. Paste it into Google Docs.');
+    } catch {
+      setJobDescriptionMessage(docsTab
+        ? 'Google Docs opened. Clipboard access failed; copy the job description here, then paste it into Docs.'
+        : 'Clipboard access failed. Copy the job description here, then paste it into Google Docs.');
+    }
+  };
   return <section ref={reportRef} className="run-report" aria-labelledby="run-report-title">
     <div className="run-report-heading">
       <h2 id="run-report-title">Market brief</h2>
@@ -489,16 +468,15 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
           <span className="citation-switch-track" aria-hidden="true" />
           <span>Show citations</span>
         </label>
-        {analysis.markdown && <button type="button" className="scout-secondary" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>{editing ? 'Done editing' : 'Edit brief'}</button>}
         {analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg>
+          <ClipboardIcon />
         </button>}
       </div>
     </div>
-    {editing && <label className="brief-editor-label">Brief Markdown<textarea className="brief-editor" value={draft} onChange={(event) => setDraft(event.target.value)} /></label>}
     {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
     <p className="run-report-brief">{analysis.brief}</p>
-    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{outlookPatternSupport.length > 0 && <div className="outlook-pattern-chart"><h3>Patterns in outlook evidence</h3><ul aria-label="Hiring patterns documented in outlook evidence">{outlookPatternSupport.map(({ label: patternLabel, count }) => <li key={patternLabel}><span>{patternLabel}</span><span className="outlook-pattern-bar" aria-hidden="true"><span style={{ width: `${(count / outlookPostingCount) * 100}%` }} /></span><strong>{count} of {outlookPostingCount}</strong></li>)}</ul><p className="report-count">Postings cited in the outlook</p></div>}{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
+    {analysis.marketPerspective?.trim() && <p className="run-market-perspective">{analysis.marketPerspective}</p>}
+    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
     {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
       {([
         ['Market read', analysis.consultantBrief.marketRead],
@@ -508,85 +486,36 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
         ['Client decisions', analysis.consultantBrief.clientDecisions],
       ] as const).filter(([, content]) => content?.trim()).map(([heading, content]) => <section className="consultant-brief-section" key={heading}><h3>{heading}</h3><p>{content}</p></section>)}
     </section>}
-    {!!analysis.reportDimensions?.workArrangements.length && <section className="run-report-group dimension-report"><h2>Work arrangements</h2>
-      <ul className="dimension-chart" aria-label="Work arrangement mentions">
-        {analysis.reportDimensions.workArrangements.map((item, index) => <li className="dimension-chart-row" id={findingId('arrangement', index)} tabIndex={-1} key={item.label}>
-          <span className="dimension-label">{item.label}</span>
-          {analysis.reviewedPostingCount ? <span className="dimension-bar" aria-hidden="true"><span style={{ width: `${(item.postingCount / analysis.reviewedPostingCount) * 100}%` }} /></span> : <span className="dimension-bar dimension-bar-empty" aria-hidden="true" />}
-          <strong>{item.postingCount}{analysis.reviewedPostingCount ? ` of ${analysis.reviewedPostingCount}` : ''}</strong>
-          <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('arrangement', index)} label={item.label} onShowSources={onShowSources} />
-        </li>)}
-      </ul>
-    </section>}
-    {!!analysis.reportDimensions?.qualifications.length && <section className="run-report-group dimension-report"><h2>Qualifications</h2>
-      <ul className="qualification-chart" aria-label="Required and preferred qualification mentions">
-        {analysis.reportDimensions.qualifications.map((item, index) => <li className="qualification-chart-row" key={item.label}>
-          <h3>{item.label}</h3>
-          {(['Required', 'Preferred'] as const).map((kind) => {
-            const required = kind === 'Required';
-            const count = required ? item.requiredPostingCount : item.preferredPostingCount;
-            const evidence = required ? item.requiredEvidence : item.preferredEvidence;
-            const target = findingId(required ? 'qualification-required' : 'qualification-preferred', index);
-            return <div className="qualification-kind" id={target} tabIndex={-1} key={kind}>
-              <span>{kind}</span>
-              {analysis.reviewedPostingCount ? <span className="dimension-bar" aria-hidden="true"><span style={{ width: `${(count / analysis.reviewedPostingCount) * 100}%` }} /></span> : <span className="dimension-bar dimension-bar-empty" aria-hidden="true" />}
-              <strong>{count}{analysis.reviewedPostingCount ? ` of ${analysis.reviewedPostingCount}` : ''}</strong>
-              <EvidenceList evidence={evidence} postings={postings} openPosting={openPosting} target={target} label={`${kind.toLowerCase()} ${item.label}`} onShowSources={onShowSources} />
-            </div>;
-          })}
-        </li>)}
-      </ul>
-    </section>}
     {analysis.skills.length > 0 && <section className="run-report-group skills-report"><h2>Skills in demand</h2>
       <div className={findingRowsClass}>{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
-    {analysis.hiringPatterns.length > 0 && <section className="run-report-group hiring-patterns-report"><h2>Hiring patterns</h2>
-      <div className={`finding-rows${hideCitations ? ' is-uncited' : ''}`}>{analysis.hiringPatterns.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('pattern', item.label)} onShowSources={onShowSources} />)}</div>
-    </section>}
-    {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient') && <section className="run-report-group pay-report"><h2>Pay</h2>
-      {analysis.salary.disclosure && <>
-        <PayDisclosureChart disclosure={analysis.salary.disclosure} />
-        <PayDisclosureQuotes analysis={analysis} postings={postings} openPosting={openPosting} onShowSources={onShowSources} />
-      </>}
-      {analysis.salary.groups.length === 0 && <p className="pay-guidance">
-        {analysis.salary.disclosure ? 'There is no comparable advertised pay band. Confirm the approved base-pay range before publishing.' :
-          analysis.consultantBrief?.compensation || 'Insufficient comparable pay evidence.'}
-      </p>}
-      {analysis.salary.groups.some((group) => group.lowerBoundDistribution && group.upperBoundDistribution) && <p className="pay-disclosure-line">The typical range uses the middle starting offer and the middle top offer across the ads.</p>}
-      {analysis.salary.groups.length > 0 && <div className="pay-evidence-group">
-      {analysis.salary.groups.map((group, index) => <article className="report-finding" id={findingId('pay', index)} tabIndex={-1} key={findingId('pay', index)}>
-        <h4>{group.currency} per {group.period}</h4>
-        <p className="report-count">Based on {group.postingCount} ads</p>
-        <PayDistribution group={group} />
-        <EvidenceList evidence={group.evidence} postings={postings} openPosting={openPosting} target={findingId('pay', index)} label={`Pay per ${group.period}`} onShowSources={onShowSources} />
-      </article>)}
-      </div>}
-    </section>}
+    {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient' || (analysis.salary.annualObservations?.length ?? 0) > 0) && (() => {
+      const annualObservations = analysis.salary.annualObservations ?? [];
+      const annualDisclosedCount = new Set(annualObservations.map(({ jobId }) => jobId)).size;
+      const disclosedCount = analysis.salary.disclosure?.disclosedPostingCount ?? annualDisclosedCount;
+      const reviewedCount = analysis.salary.disclosure?.reviewedPostingCount ?? analysis.reviewedPostingCount ?? postings.length;
+      const byCurrency = new Map<string, AnnualPayObservation[]>();
+      annualObservations.forEach((observation) => byCurrency.set(observation.currency, [...(byCurrency.get(observation.currency) ?? []), observation]));
+      const plottedIds = new Set([...byCurrency.values()].flatMap((items) => items.filter(isPlottableAnnualObservation).map(({ jobId }) => jobId)));
+      const offChartDisclosureEvidence = (analysis.salary.disclosure?.evidence ?? []).filter(({ jobId }) => !plottedIds.has(jobId));
+      return <section className="run-report-group pay-report"><h2>Pay</h2>
+        {reviewedCount > 0 && <p className="pay-disclosure-line">{disclosedCount} of {reviewedCount} ads disclosed pay</p>}
+        {analysis.consultantBrief?.compensation?.trim() && annualObservations.length > 0 && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
+        {[...byCurrency].map(([currency, observations]) => <AnnualPayChart key={currency} currency={currency} observations={observations} postings={postings} openPosting={openPosting} />)}
+        {annualObservations.length === 0 && <p className="pay-guidance">{analysis.consultantBrief?.compensation || 'No annual pay amounts were available to plot.'}</p>}
+        {offChartDisclosureEvidence.length > 0 && <EvidenceList evidence={offChartDisclosureEvidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} label="Pay disclosed without a plotted annual amount" onShowSources={onShowSources} />}
+      </section>;
+    })()}
     {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
-    {analysis.recommendations && <section className="run-report-group"><h3>Recommendations</h3>
-      {analysis.recommendations.titles.map((item, index) => renderFinding(item, findingId('title', index)))}
-    </section>}
-    {experienceRows.length > 0 && <section className="run-report-group dimension-report"><h2>Experience by role level</h2>
-      <p className="report-count">Minimum years required in ads that stated a number. The dot is the median across those ads.</p>
-      <ul className="experience-level-list">{experienceRows.map((item, index) => <li className="experience-level-row" id={findingId('experience', index)} tabIndex={-1} key={item.level}>
-        <h3>{item.level}</h3><p><strong>{item.postingCount}</strong> {item.postingCount === 1 ? 'job ad' : 'job ads'}</p>
-        <p>Median {item.medianYears} years · {item.minimumYears === item.maximumYears ? `${item.minimumYears} years stated` : `${item.minimumYears}–${item.maximumYears} years stated`}</p>
-        <div className="pay-interval-track experience-range-track" aria-hidden="true">
-          <span className="pay-interval-range" style={{ left: `${experiencePosition(item.minimumYears)}%`, width: `${experiencePosition(item.maximumYears - item.minimumYears)}%` }} />
-          <span className="pay-interval-median" style={{ left: `${experiencePosition(item.medianYears)}%` }} />
-        </div>
-        <EvidenceList evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('experience', index)} label={`Experience for ${item.level}`} onShowSources={onShowSources} />
-      </li>)}</ul>
-    </section>}
     {analysis.jobDescription !== undefined && <section className="run-report-group sample-job-description">
       <div className="run-report-heading"><h2>Sample job description</h2>
         <div className="run-report-actions">
-          <button type="button" className="scout-secondary" aria-expanded={editingJobDescription} onClick={() => setEditingJobDescription((open) => !open)}>{editingJobDescription ? 'Done editing' : 'Edit job description'}</button>
-          <button type="button" className="scout-secondary" disabled={!jobDescription.trim()} onClick={copyJobDescription}>Copy job description</button>
+          <button type="button" className="markdown-copy" disabled={!analysis.jobDescription?.trim()} onClick={copyJobDescription} aria-label="Copy job description" title="Copy job description"><ClipboardIcon /></button>
+          <button type="button" className="scout-secondary" disabled={!analysis.jobDescription?.trim()} onClick={openJobDescriptionInDocs}>Open in Google Docs</button>
         </div>
       </div>
       {jobDescriptionMessage && <p className="copy-status" role="status">{jobDescriptionMessage}</p>}
-      {editingJobDescription ? <label className="brief-editor-label">Job description<textarea className="brief-editor" value={jobDescription} onChange={(event) => updateJobDescription(event.target.value)} /></label> : <pre className="job-description-copy">{jobDescription}</pre>}
+      <pre className="job-description-copy">{analysis.jobDescription}</pre>
     </section>}
   </section>;
 }

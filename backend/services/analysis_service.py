@@ -953,6 +953,15 @@ def _postings(count: int) -> str:
     return f"{count} {'posting' if count == 1 else 'postings'}"
 
 
+def _readable_pay(amount: float, currency: str) -> str:
+    if currency == "INR":
+        if amount >= _RUPEES_PER_LAKH:
+            lakhs = f"{amount / _RUPEES_PER_LAKH:,.2f}".rstrip("0").rstrip(".")
+            return f"₹{lakhs} lakh"
+        return f"₹{amount:,.0f}"
+    return f"{currency} {amount:,.0f}"
+
+
 def _pay_band(group: SalaryGroup) -> str:
     minimum = int(group.minimum) if group.minimum.is_integer() else group.minimum
     maximum = int(group.maximum) if group.maximum.is_integer() else group.maximum
@@ -1132,31 +1141,21 @@ def _consultant_brief(brief: AnalysisBrief, role: str, notes: RunNotes | None) -
         requirements = "Confirm the skills this hire will use on day one before writing the qualifications."
 
     compensation = []
-    if disclosure := brief.salary.disclosure:
-        if disclosure.rate is not None:
-            compensation.append(
-                f"{disclosure.disclosed_posting_count} of {disclosure.reviewed_posting_count} readable ads "
-                f"disclosed base pay ({disclosure.rate:.0%}). "
-                f"{_postings(disclosure.comparable_posting_count).capitalize()} contributed to comparable pay groups."
-            )
-    for group in brief.salary.groups:
-        compensation.append(f"{_postings(group.posting_count).capitalize()} advertised {_pay_band(group)}.")
-        if group.lower_bound_distribution and group.upper_bound_distribution:
-            compensation.append(_distribution_text("Advertised lower bound", group.lower_bound_distribution))
-            compensation.append(_distribution_text("Advertised upper bound", group.upper_bound_distribution))
-    if len(brief.salary.groups) == 1:
-        group = brief.salary.groups[0]
+    annual_groups = [group for group in brief.salary.groups if group.period == "year"]
+    if len(annual_groups) == 1:
+        group = annual_groups[0]
         lower, upper = group.lower_bound_distribution, group.upper_bound_distribution
         if lower and upper:
+            low, high = (_readable_pay(value, group.currency) for value in (lower.median, upper.median))
             compensation.append(
-                f"Start the budget discussion at {group.currency} {lower.median:,.2f} to {upper.median:,.2f} "
-                f"per {group.period}. Those are the typical advertised floor and ceiling. Check that the "
-                "approved band fits this role’s seniority and location before putting it in the ad."
+                f"Use {low}–{high} per year as a starting point for the pay discussion. "
+                f"That is the typical advertised band across {group.posting_count} ads with complete amounts. "
+                "Check the band against the seniority and location before publishing."
             )
         else:
             compensation.append("Check the observed range against the approved hiring budget before publishing.")
-    elif brief.salary.groups:
-        compensation.append("Use the figures that match the role’s currency and pay period when checking the approved band.")
+    elif annual_groups:
+        compensation.append("Use the advertised ranges in the role’s currency to check the approved annual budget.")
     else:
         compensation.append(
             "There is no comparable advertised pay band. Publish the approved base-pay range in the role’s "
@@ -1379,7 +1378,13 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
             pay_summary = []
             if disclosure is not None:
                 pay_summary.append(f"{disclosure.disclosed_posting_count} of {disclosure.reviewed_posting_count} ads disclosed pay.")
-            pay_summary.extend(f"- {_pay_band(group)} across {_postings(group.posting_count)}." for group in report.salary.groups if group.period == "year")
+            for group in report.salary.groups:
+                if group.period != "year":
+                    continue
+                pay_summary.append(f"{_pay_band(group)} across {_postings(group.posting_count)}.")
+                if group.lower_bound_distribution and group.upper_bound_distribution:
+                    pay_summary.append(_distribution_text("Lower bound", group.lower_bound_distribution))
+                    pay_summary.append(_distribution_text("Upper bound", group.upper_bound_distribution))
             markdown = re.sub(r"(?ms)^### Advertised pay\n.*?(?=^## |\Z)", lambda _match: target + "\n" + "\n\n".join(pay_summary) + "\n\n", markdown)
         if consultant and "## Insights" in markdown:
             markdown = markdown.replace("## Insights", "\n\n".join(_consultant_markdown(consultant)) + "\n\n## Insights", 1)
