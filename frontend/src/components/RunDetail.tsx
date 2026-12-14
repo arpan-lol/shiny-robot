@@ -252,6 +252,10 @@ function ClipboardIcon() {
   return <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v8A1.5 1.5 0 0 0 4.5 14H7"/></svg>;
 }
 
+function CopyFeedbackIcon({ failed }: { failed: boolean }) {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={failed ? 'm6 6 8 8m0-8-8 8' : 'm4.5 10 3.5 3.5 7.5-7.5'} /></svg>;
+}
+
 function CitationList({ matched, evidence, openPosting, target, label, onShowSources, className = 'report-evidence' }: { matched: RunPosting[]; evidence: Evidence[]; openPosting?: OpenPosting; target: string; label: string; onShowSources: (sources: RunPosting[], label: string) => void; className?: string }) {
   const listRef = useRef<HTMLUListElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
@@ -399,8 +403,11 @@ function AnnualPayChart({ currency, observations, postings, openPosting }: { cur
 }
 
 function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
-  const [copyMessage, setCopyMessage] = useState('');
-  const [jobDescriptionMessage, setJobDescriptionMessage] = useState('');
+  type CopyOutcome = 'success' | 'failure';
+  type DocsOutcome = 'opened-copied' | 'opened-copy-failed' | 'blocked-copied' | 'blocked-copy-failed';
+  const [copyOutcome, setCopyOutcome] = useState<CopyOutcome | null>(null);
+  const [jobDescriptionCopyOutcome, setJobDescriptionCopyOutcome] = useState<CopyOutcome | null>(null);
+  const [docsOutcome, setDocsOutcome] = useState<DocsOutcome | null>(null);
   const reportRef = useRef<HTMLElement>(null);
   const previousFindingPositions = useRef(new Map<string, DOMRect>());
   const findingTransitions = useRef(new Map<HTMLElement, Animation>());
@@ -437,26 +444,25 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
   }, [hideCitations]);
   const copyMarkdown = async () => {
     if (!analysis.markdown) return;
-    try { await navigator.clipboard.writeText(analysis.markdown); setCopyMessage('Copied Markdown'); }
-    catch { setCopyMessage('Could not copy Markdown'); }
+    setCopyOutcome(null);
+    try { await navigator.clipboard.writeText(analysis.markdown); setCopyOutcome('success'); }
+    catch { setCopyOutcome('failure'); }
   };
   const copyJobDescription = async () => {
     if (!analysis.jobDescription) return;
-    try { await navigator.clipboard.writeText(analysis.jobDescription); setJobDescriptionMessage('Copied job description'); }
-    catch { setJobDescriptionMessage('Could not copy job description'); }
+    setDocsOutcome(null);
+    try { await navigator.clipboard.writeText(analysis.jobDescription); setJobDescriptionCopyOutcome('success'); }
+    catch { setJobDescriptionCopyOutcome('failure'); }
   };
   const openJobDescriptionInDocs = async () => {
+    setJobDescriptionCopyOutcome(null);
     const docsTab = window.open('https://docs.new', '_blank');
     if (docsTab) docsTab.opener = null;
     try {
       await navigator.clipboard.writeText(analysis.jobDescription ?? '');
-      setJobDescriptionMessage(docsTab
-        ? 'Google Docs opened. Paste the job description to add it.'
-        : 'Job description copied. Paste it into Google Docs.');
+      setDocsOutcome(docsTab ? 'opened-copied' : 'blocked-copied');
     } catch {
-      setJobDescriptionMessage(docsTab
-        ? 'Google Docs opened. Clipboard access failed; copy the job description here, then paste it into Docs.'
-        : 'Clipboard access failed. Copy the job description here, then paste it into Google Docs.');
+      setDocsOutcome(docsTab ? 'opened-copy-failed' : 'blocked-copy-failed');
     }
   };
   return <section ref={reportRef} className="run-report" aria-labelledby="run-report-title">
@@ -469,11 +475,11 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
           <span>Show citations</span>
         </label>
         {analysis.markdown && <button className="markdown-copy" type="button" onClick={copyMarkdown} aria-label="Copy report as Markdown" title="Copy report as Markdown">
-          <ClipboardIcon />
+          {copyOutcome ? <CopyFeedbackIcon failed={copyOutcome === 'failure'} /> : <ClipboardIcon />}
         </button>}
       </div>
     </div>
-    {copyMessage && <p className="copy-status" role="status">{copyMessage}</p>}
+    {copyOutcome && <span className="visually-hidden" role="status">{copyOutcome === 'success' ? 'Report copied.' : 'Could not copy report.'}</span>}
     <p className="run-report-brief">{analysis.brief}</p>
     {analysis.marketPerspective?.trim() && <p className="run-market-perspective">{analysis.marketPerspective}</p>}
     {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
@@ -506,15 +512,15 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
         {offChartDisclosureEvidence.length > 0 && <EvidenceList evidence={offChartDisclosureEvidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} label="Pay disclosed without a plotted annual amount" onShowSources={onShowSources} />}
       </section>;
     })()}
-    {analysis.hiringDifficulty?.status === 'insufficient' && <p className="report-note">{analysis.hiringDifficulty.message}</p>}
     {analysis.jobDescription !== undefined && <section className="run-report-group sample-job-description">
       <div className="run-report-heading"><h2>Sample job description</h2>
         <div className="run-report-actions">
-          <button type="button" className="markdown-copy" disabled={!analysis.jobDescription?.trim()} onClick={copyJobDescription} aria-label="Copy job description" title="Copy job description"><ClipboardIcon /></button>
-          <button type="button" className="scout-secondary" disabled={!analysis.jobDescription?.trim()} onClick={openJobDescriptionInDocs}>Open in Google Docs</button>
+          <button type="button" className="markdown-copy" disabled={!analysis.jobDescription?.trim()} onClick={copyJobDescription} aria-label="Copy job description" title="Copy job description">{jobDescriptionCopyOutcome ? <CopyFeedbackIcon failed={jobDescriptionCopyOutcome === 'failure'} /> : <ClipboardIcon />}</button>
+          <button type="button" className="scout-secondary docs-action" disabled={!analysis.jobDescription?.trim()} onClick={openJobDescriptionInDocs} aria-label="Open in Google Docs"><span>Open in Google Docs</span>{docsOutcome && <small>{docsOutcome === 'opened-copied' ? 'Docs opened · copied' : docsOutcome === 'opened-copy-failed' ? 'Docs opened · copy failed' : docsOutcome === 'blocked-copied' ? 'Copied · Docs blocked' : 'Copy failed'}</small>}</button>
         </div>
       </div>
-      {jobDescriptionMessage && <p className="copy-status" role="status">{jobDescriptionMessage}</p>}
+      {jobDescriptionCopyOutcome && <span className="visually-hidden" role="status">{jobDescriptionCopyOutcome === 'success' ? 'Job description copied.' : 'Could not copy job description.'}</span>}
+      {docsOutcome && <span className="visually-hidden" role="status">{docsOutcome === 'opened-copied' ? 'Google Docs opened. Job description copied.' : docsOutcome === 'opened-copy-failed' ? 'Google Docs opened, but copying the job description failed.' : docsOutcome === 'blocked-copied' ? 'Job description copied, but Google Docs could not open.' : 'Could not open Google Docs or copy the job description.'}</span>}
       <pre className="job-description-copy">{analysis.jobDescription}</pre>
     </section>}
   </section>;
@@ -692,7 +698,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
           <button type="button" className="posting-card-employer" onClick={() => setSelected({ id: posting.id })} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></button>
         </article>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
-      </div> : <p className="run-postings-empty">Postings will appear here as they’re found.</p>}
+      </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
       {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>

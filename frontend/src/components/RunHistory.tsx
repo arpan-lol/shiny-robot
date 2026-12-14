@@ -7,6 +7,7 @@ type RunHistoryProps = {
   runs: RunSummary[];
   activeRunId?: string;
   hrefForRun?: (runId: string) => string;
+  showEmpty?: boolean;
 };
 
 const statusLabel: Record<RunSummary['status'], string> = {
@@ -20,7 +21,7 @@ const statusLabel: Record<RunSummary['status'], string> = {
   awaiting_answer: 'Needs your answer',
 };
 
-export default function RunHistory({ runs, activeRunId, hrefForRun = (id) => `/runs/${encodeURIComponent(id)}` }: RunHistoryProps) {
+export default function RunHistory({ runs, activeRunId, hrefForRun = (id) => `/runs/${encodeURIComponent(id)}`, showEmpty = true }: RunHistoryProps) {
   return (
     <section className="run-history" aria-labelledby="run-history-title">
       <header className="run-section-heading">
@@ -45,7 +46,7 @@ export default function RunHistory({ runs, activeRunId, hrefForRun = (id) => `/r
             </li>
           ))}
         </ul>
-      ) : <p className="run-history-empty">Your saved runs will appear here.</p>}
+      ) : showEmpty ? <p className="run-history-empty">No saved runs</p> : null}
     </section>
   );
 }

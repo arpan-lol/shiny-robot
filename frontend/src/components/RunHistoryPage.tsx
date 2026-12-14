@@ -19,7 +19,7 @@ export default function RunHistoryPage() {
 
   return <main className="run-workspace">
     <header className="run-history-topline"><a className="run-back-link" href="/">Talent Market Scout</a></header>
-    <RunHistory runs={runs} />
+    <RunHistory runs={runs} showEmpty={!loading && !error} />
     {loading && <p className="run-loading" role="status">Loading run history…</p>}
     {error && <p className="run-inline-message run-inline-error" role="alert">{error}</p>}
   </main>;

@@ -215,7 +215,7 @@ export default function ScoutApp() {
         <button className="scout-history-backdrop" type="button" aria-label="Close run history" onClick={() => setHistoryOpen(false)} />
         <aside className="scout-history-drawer" id="scout-history" role="dialog" aria-modal="true" aria-label="Your runs">
           <button ref={historyClose} className="scout-history-close" type="button" onClick={() => setHistoryOpen(false)} aria-label="Close run history">×</button>
-          <RunHistory runs={runs} />
+          <RunHistory runs={runs} showEmpty={!runsLoading && !runsError} />
           {runsLoading && <p className="run-loading" role="status">Loading run history…</p>}
           {runsError && <p className="run-inline-message run-inline-error" role="alert">{runsError}</p>}
         </aside>

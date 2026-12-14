@@ -148,7 +148,9 @@
 .run-workspace .markdown-copy:hover { border-color: var(--run-line); background: transparent; color: var(--run-muted); }
 .run-workspace .markdown-copy:disabled { opacity: .45; cursor: not-allowed; }
 .markdown-copy svg { width: 1.575rem; height: 1.575rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
-.copy-status { color: var(--run-muted); font-size: .78rem; }
+.markdown-copy svg path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.docs-action { display: grid; justify-items: start; gap: .1rem; }
+.docs-action small { font-size: .72rem; font-weight: 500; }
 .run-report-brief { max-width: 82ch; margin-top: .65rem !important; color: #35425a; font-size: 1rem; line-height: 1.7; }
 .run-report-group { margin-top: 1.25rem; }
 .run-market-perspective { max-width: 82ch; margin-top: .45rem !important; color: #46536c; font-size: .9rem; line-height: 1.65; white-space: pre-line; }
@@ -241,7 +243,6 @@
   pointer-events: none;
 }
 .posting-card-preview { display: block; margin-block-start: .55rem; overflow-wrap: anywhere; color: var(--run-muted); font-size: .82rem; font-weight: 450; }
-.report-note { margin-top: 1rem !important; color: var(--run-muted); }
 .posting-dialog-title-block { padding-bottom: 1.4rem; border-bottom: 1px solid #e7ebf2; }
 .posting-dialog-title-block h2 { max-width: 26ch; font-size: clamp(1.65rem, 3vw, 2.6rem); font-weight: 680; letter-spacing: -.045em; line-height: 1.12; }
 .posting-dialog-title-block p { margin-top: .5rem; color: var(--run-muted); font-size: .93rem; }
