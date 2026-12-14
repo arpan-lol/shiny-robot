@@ -523,6 +523,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState(false);
   const clarificationDialog = useRef<HTMLDialogElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
   const queueRef = useRef<HTMLDivElement>(null);
   const queuePositions = useRef(new Map<string, number>());
   const [queueWidth, setQueueWidth] = useState(0);
@@ -531,8 +532,18 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   const pendingIds = useRef<string[]>([]);
   const revealTimer = useRef<number | undefined>(undefined);
   const visibleIdsRef = useRef(visibleIds);
-  const capacityRef = useRef(1);
+  const capacityRef = useRef(0);
   const overflowReached = useRef(false);
+  const [visibleSkillKeys, setVisibleSkillKeys] = useState<Set<string>>(() => new Set(run.skills.map(({ key }) => key)));
+  const visibleSkillKeysRef = useRef(visibleSkillKeys);
+  const knownSkillKeys = useRef(new Set(run.skills.map(({ key }) => key)));
+  const pendingSkillKeys = useRef<string[]>([]);
+  const skillRevealTimer = useRef<number | undefined>(undefined);
+
+  const motionInterval = () => {
+    if (!workspaceRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
+    return Number.parseFloat(getComputedStyle(workspaceRef.current).getPropertyValue('--queue-motion-ms')) || 0;
+  };
 
   const syncVisibleIds = (next: Set<string>) => {
     visibleIdsRef.current = next;
@@ -567,13 +578,13 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
       run.postings.forEach(({ id }) => knownIds.current.add(id));
       const hydratedIds = new Set(run.postings.map(({ id }) => id));
       syncVisibleIds(hydratedIds);
-      overflowReached.current = hydratedIds.size >= capacityRef.current;
+      overflowReached.current = capacityRef.current > 0 && hydratedIds.size >= capacityRef.current;
       return;
     }
     if (!additions.length) return;
     additions.forEach(({ id }) => knownIds.current.add(id));
     pendingIds.current.push(...additions.map(({ id }) => id).reverse());
-    if (overflowReached.current || visibleIdsRef.current.size >= capacityRef.current) {
+    if (overflowReached.current || (capacityRef.current > 0 && visibleIdsRef.current.size >= capacityRef.current)) {
       overflowReached.current = true;
       revealAllPending();
       return;
@@ -582,31 +593,61 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
       const id = pendingIds.current.shift();
       if (!id) { revealTimer.current = undefined; return; }
       addVisibleIds([id]);
-      if (visibleIdsRef.current.size >= capacityRef.current) {
+      if (capacityRef.current > 0 && visibleIdsRef.current.size >= capacityRef.current) {
         overflowReached.current = true;
         revealAllPending();
         return;
       }
-      revealTimer.current = window.setTimeout(revealNext, 1000);
+      revealTimer.current = window.setTimeout(revealNext, motionInterval());
     };
     if (revealTimer.current === undefined) revealNext();
   }, [run.postings, replaying]);
 
   useEffect(() => () => { if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current); }, []);
 
+  useEffect(() => {
+    const additions = run.skills.filter(({ key }) => !knownSkillKeys.current.has(key));
+    if (replaying) {
+      if (skillRevealTimer.current !== undefined) window.clearTimeout(skillRevealTimer.current);
+      skillRevealTimer.current = undefined;
+      pendingSkillKeys.current = [];
+      run.skills.forEach(({ key }) => knownSkillKeys.current.add(key));
+      const hydratedKeys = new Set(run.skills.map(({ key }) => key));
+      visibleSkillKeysRef.current = hydratedKeys;
+      setVisibleSkillKeys(hydratedKeys);
+      return;
+    }
+    if (!additions.length) return;
+    additions.forEach(({ key }) => knownSkillKeys.current.add(key));
+    pendingSkillKeys.current.push(...additions.map(({ key }) => key));
+    const revealNext = () => {
+      const key = pendingSkillKeys.current.shift();
+      if (!key) { skillRevealTimer.current = undefined; return; }
+      const next = new Set(visibleSkillKeysRef.current);
+      next.add(key);
+      visibleSkillKeysRef.current = next;
+      setVisibleSkillKeys(next);
+      skillRevealTimer.current = window.setTimeout(revealNext, motionInterval());
+    };
+    if (skillRevealTimer.current === undefined) revealNext();
+  }, [run.skills, replaying]);
+
+  useEffect(() => () => { if (skillRevealTimer.current !== undefined) window.clearTimeout(skillRevealTimer.current); }, []);
+
   const visiblePostings = run.postings.filter(({ id }) => visibleIds.has(id));
   const cardWidth = 288;
   const gap = 12;
   const columns = queueWidth ? Math.max(1, Math.floor((queueWidth + gap) / (cardWidth + gap))) : 1;
   const capacity = columns * 2;
+  const measuredCapacity = queueWidth ? capacity : 0;
 
   useLayoutEffect(() => {
-    capacityRef.current = capacity;
-    if (visibleIdsRef.current.size >= capacity) {
+    capacityRef.current = measuredCapacity;
+    if (capacityRef.current > 0 && visibleIdsRef.current.size >= capacity) {
       overflowReached.current = true;
       revealAllPending();
     }
-  }, [capacity]);
+  }, [measuredCapacity]);
   const shownCount = visiblePostings.length > capacity ? capacity - 1 : visiblePostings.length;
   const queuePostings = visiblePostings.slice(0, shownCount);
   const overflowCount = visiblePostings.length - queuePostings.length;
@@ -652,7 +693,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     queuePositions.current = current;
   });
 
-  return <main className="run-workspace">
+  return <main ref={workspaceRef} className="run-workspace">
     <header className="run-topline">
       <a className="run-back-link" href="/"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg>Home</a>
     </header>
@@ -687,9 +728,8 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
         </article>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
-      {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">
-        {[...run.skills]
-          .sort((first, second) => second.postingCount - first.postingCount)
+      {run.skills.some(({ key }) => visibleSkillKeys.has(key)) && <ul className="skill-badges" aria-label="Observed skills">
+        {run.skills.filter(({ key }) => visibleSkillKeys.has(key))
           .map((skill) => <SkillBadge key={skill.key} skill={skill} />)}
       </ul>}
     </section>

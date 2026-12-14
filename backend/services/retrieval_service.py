@@ -20,8 +20,8 @@ from backend import public_errors
 from backend.config import MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS
 from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.employer_feeds import country_code
-from backend.services.job_source import JobSource
-from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity, round_robin_rows
+from backend.services.job_source import JobPage, JobSource
+from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity
 from backend.services.posting_merge import PostingMerge
 from backend.services.prompts.search import SEARCH_INSTRUCTIONS
 from backend.services.trace_service import TraceStore, trace_event
@@ -152,28 +152,33 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         errors = list(state.get("source_errors", []))
         successful = any(cohort.get("searched") for cohort in cohorts)
 
+        def accept_page(provider: SearchProvider, cohort: Cohort, page: JobPage) -> None:
+            nonlocal successful
+            market = cohort["label"]
+            if page.invalid_rows and not page.jobs:
+                errors.append(f"{provider.name} · {market}: no usable job records.")
+                return
+            successful = True
+            by_label[market]["searched"] = True
+            if page.invalid_rows:
+                errors.append(f"{provider.name} · {market}: some records could not be read.")
+
+            # Each completed page updates the same deduper without yielding between rows.
+            updates = {}
+            for job in page.jobs:
+                row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
+                if update := merge.add(row, market, provider.name):
+                    updates[update["id"]] = update
+            for payload in updates.values():
+                writer(payload)
+
         while len(merge.jobs) < plan.target_postings and has_search_capacity(providers, cohorts, progress):
             before = len(merge.jobs)
-            results = await fetch_parallel(providers, keywords, cohorts, progress)
+            results = await fetch_parallel(providers, keywords, cohorts, progress, accept_page)
             for provider, result in zip(providers, results, strict=True):
                 if result.progress.get("attempts"):
                     progress[provider.name] = result.progress
                 errors.extend(result.errors)
-                for cohort, page in result.pages:
-                    if page.invalid_rows and not page.jobs:
-                        errors.append(f"{provider.name} · {cohort['label']}: no usable job records.")
-                        continue
-                    successful = True
-                    by_label[cohort["label"]]["searched"] = True
-                    if page.invalid_rows:
-                        errors.append(f"{provider.name} · {cohort['label']}: some records could not be read.")
-            updates = {}
-            for provider, market, job in round_robin_rows(providers, results, cohorts, merge.jobs):
-                row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
-                if update := merge.add(row, market, provider):
-                    updates[update["id"]] = update
-            for payload in updates.values():
-                writer(payload)
             await trace_event("search.pass", {
                 "keywords": keywords, "targetPostings": plan.target_postings,
                 "uniqueBefore": before, "uniqueAfter": len(merge.jobs), "progress": progress,

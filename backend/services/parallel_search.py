@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -42,6 +42,7 @@ async def fetch_provider(
     keywords: str,
     candidates: list[Cohort],
     progress: SourceProgress,
+    on_page: Callable[[SearchProvider, Cohort, JobPage], None],
 ) -> ProviderPass:
     started = perf_counter()
     areas = {name: value.copy() for name, value in progress.get("areas", {}).items()}
@@ -68,6 +69,7 @@ async def fetch_provider(
             area["seen_cursors"] = [*seen, cursor]
         area.update(cursor=cursor, has_more=cursor is not None)
         jobs.append((cohort, page))
+        on_page(provider, cohort, page)
 
     async def fail(cohort: Cohort, error: Exception) -> None:
         areas[cohort["label"]]["has_more"] = False
@@ -83,20 +85,24 @@ async def fetch_provider(
         for cohort in scheduled:
             count(cohort)
         try:
-            for cohort, page in zip(scheduled, await batch_pages(keywords, scheduled), strict=True):
-                accept(cohort, page)
+            completed = list(zip(scheduled, await batch_pages(keywords, scheduled), strict=True))
         except Exception as error:
             for cohort in scheduled:
                 await fail(cohort, error)
+        else:
+            for cohort, page in completed:
+                accept(cohort, page)
     else:
         for cohort in scheduled:
             count(cohort)
             try:
-                accept(cohort, await provider.source.page(keywords, cohort))
+                page = await provider.source.page(keywords, cohort)
             except Exception as error:
                 await fail(cohort, error)
                 if next_progress.get("unavailable"):
                     break
+            else:
+                accept(cohort, page)
     if scheduled:
         await trace_event("provider.pass", {
             "provider": provider.name,
@@ -117,10 +123,13 @@ async def fetch_provider(
 async def fetch_parallel(
     providers: list[SearchProvider], keywords: str, cohorts: list[Cohort],
     progress: dict[str, SourceProgress],
+    on_page: Callable[[SearchProvider, Cohort, JobPage], None],
 ) -> list[ProviderPass]:
     async def fetch(provider: SearchProvider) -> ProviderPass:
         source_progress = progress.get(provider.name, {})
-        return await fetch_provider(provider, keywords, eligible(provider, cohorts, source_progress), source_progress)
+        return await fetch_provider(
+            provider, keywords, eligible(provider, cohorts, source_progress), source_progress, on_page,
+        )
 
     return await asyncio.gather(*(fetch(provider) for provider in providers))
 

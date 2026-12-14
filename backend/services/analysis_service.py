@@ -1734,17 +1734,19 @@ async def analyse_postings(
         for finding in findings:
             label = " ".join(finding.label.split())
             key = " ".join(label.casefold().split())
+            citations = skill_postings[key]
+            last_added = None
             for evidence in finding.evidence:
                 if not _supports_finding(label, evidence, jobs, skill=True):
                     continue
-                citations = skill_postings[key]
                 if evidence.job_id in citations:
                     continue
                 citations[evidence.job_id] = None
-                if on_skill_event is not None and not seed:
-                    on_skill_event("skill", {
-                        "key": key, "label": label, "jobId": evidence.job_id, "postingCount": len(citations),
-                    })
+                last_added = evidence.job_id
+            if last_added is not None and on_skill_event is not None and not seed:
+                on_skill_event("skill", {
+                    "key": key, "label": label, "jobId": last_added, "postingCount": len(citations),
+                })
 
     if on_skill_event is not None:
         for extraction in previous:

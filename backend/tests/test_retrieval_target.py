@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import aclosing
 import json
 import unittest
 from uuid import UUID
@@ -81,6 +83,32 @@ class ModelStub:
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_fast_page_streams_while_another_provider_is_waiting(self):
+        release_slow_source = asyncio.Event()
+
+        class SlowPage(SavedPages):
+            async def page(self, keywords, cohort):
+                await release_slow_source.wait()
+                return await super().page(keywords, cohort)
+
+        service = RetrievalService(ModelStub(), None, additional_sources=[
+            SearchProvider("fast", SavedPages({None: (range(1), None)})),
+            SearchProvider("slow", SlowPage({None: (range(2), None)})),
+        ])
+        intake = StartRetrieval(role="Engineer", country="in", targetPostings=2)
+        streamed_jobs = []
+        async with aclosing(service.stream(intake)) as events:
+            async with asyncio.timeout(5):
+                async for event, payload in events:
+                    if event == "job":
+                        streamed_jobs.append(payload)
+                        release_slow_source.set()
+
+        self.assertEqual(streamed_jobs[0]["providers"], ["fast"])
+        self.assertEqual({job["id"] for job in streamed_jobs}, {"job-0", "job-1"})
+        duplicate = next(job for job in streamed_jobs[1:] if job["id"] == "job-0")
+        self.assertEqual(duplicate["providers"], ["fast", "slow"])
+
     async def execute(self, target, *sources, broader_queries=()):
         model = ModelStub(broader_queries)
         service = RetrievalService(model, None, additional_sources=[
