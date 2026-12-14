@@ -171,6 +171,7 @@ function postingHighlights(analysis?: MarketAnalysis | null): PostingHighlights 
   analysis.salary.groups.forEach((group, index) => addEvidence(group.evidence, findingId('pay', index)));
   if (analysis.salary.disclosure) addEvidence(analysis.salary.disclosure.evidence, findingId('disclosure', 0));
   if (analysis.hiringOutlook?.evidence) addEvidence(analysis.hiringOutlook.evidence, findingId('outlook', 0));
+  analysis.reportDimensions?.experienceDistribution?.groups.forEach((group) => addEvidence(group.evidence, findingId('experience', group.minimumYears)));
 
   const terms = [...skillFindings.keys()].sort((left, right) => right.length - left.length)
     .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -214,7 +215,7 @@ function renderHighlights(text: string, ranges: HighlightRange[], openFinding?: 
     if (span.start > cursor) nodes.push(text.slice(cursor, span.start));
     const hint = span.quote ? 'Cited in brief' : 'Mentioned in brief';
     const phrase = text.slice(span.start, span.end);
-    const mark = <mark className="posting-evidence-mark" key={span.start}>{phrase}</mark>;
+    const mark = <mark className={`posting-evidence-mark${span.findingId.startsWith('brief-experience-') ? ' experience-evidence-mark' : ''}`} key={span.start}>{phrase}</mark>;
     nodes.push(openFinding
       ? <a className="posting-evidence-link" key={span.start} href={`#${encodeURIComponent(span.findingId)}`} data-quote={span.quote} data-hint={hint} aria-label={`${phrase}. ${hint}`}
         onClick={(event) => { event.preventDefault(); openFinding(span.findingId); }}>{mark}</a>
@@ -318,7 +319,35 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
   </article>;
 }
 
-function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
+function ExperienceDistribution({ distribution, postings, openPosting, onShowSources }: { distribution: NonNullable<NonNullable<MarketAnalysis['reportDimensions']>['experienceDistribution']>; postings: RunPosting[]; openPosting?: OpenPosting; onShowSources: (sources: RunPosting[], label: string, evidence?: Evidence[], target?: string) => void }) {
+  const maxCount = Math.max(...distribution.groups.map(({ postingCount }) => postingCount), 1);
+  const median = distribution.medianMinimumYears;
+  return <section className="run-report-group experience-report" aria-labelledby="experience-title">
+    <h2 id="experience-title">Experience brief</h2>
+    <p className="experience-summary">{distribution.postingCount} of {distribution.reviewedPostingCount} reviewed ads state a minimum experience requirement{median !== null ? ` · median ${median} years` : ''}</p>
+    <div className="experience-bars" role="list" aria-label="Postings by advertised minimum years of experience">
+      {distribution.groups.map((group) => {
+        const target = findingId('experience', group.minimumYears);
+        const label = `${group.minimumYears} ${group.minimumYears === 1 ? 'year' : 'years'} minimum`;
+        const width = `${(group.postingCount / maxCount) * 100}%`;
+        const sourceIds = new Set(group.evidence.map(({ jobId }) => jobId));
+        const matched = postings.filter(({ id }) => sourceIds.has(id));
+        return <div className="experience-bar-row" role="listitem" key={group.minimumYears} id={target} tabIndex={-1}>
+          <span className="experience-bar-label">{label}</span>
+          <button type="button" className="experience-bar-track" aria-label={`${label}: ${group.postingCount} postings`} disabled={!openPosting || !matched.length} onClick={() => {
+            if (matched.length === 1) {
+              const evidence = group.evidence.find(({ jobId }) => jobId === matched[0].id);
+              if (evidence) openPosting?.(evidence.jobId, evidence.quote, target);
+            } else if (matched.length > 1) onShowSources(matched, label, group.evidence, target);
+          }}><span className="experience-bar-fill" style={{ width }} /></button>
+          <span className="experience-bar-count" aria-hidden="true">{group.postingCount}</span>
+        </div>;
+      })}
+    </div>
+  </section>;
+}
+
+function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string, evidence?: Evidence[], target?: string) => void }) {
   type CopyOutcome = 'success' | 'failure';
   type DocsOutcome = 'opened-copied' | 'opened-copy-failed' | 'blocked-copied' | 'blocked-copy-failed';
   const [copyOutcome, setCopyOutcome] = useState<CopyOutcome | null>(null);
@@ -411,6 +440,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
     {analysis.skills.length > 0 && <section className="run-report-group skills-report"><h2>Skills in demand</h2>
       <div className={findingRowsClass}>{analysis.skills.map((item) => <FindingRow key={item.label} label={item.label} evidence={item.evidence} postings={postings} openPosting={openPosting} target={findingId('skill', item.label)} onShowSources={onShowSources} />)}</div>
     </section>}
+    {analysis.reportDimensions?.experienceDistribution && <ExperienceDistribution distribution={analysis.reportDimensions.experienceDistribution} postings={postings} openPosting={openPosting} onShowSources={onShowSources} />}
     {(analysis.consultantBrief?.compensation?.trim() || analysis.salary.groups.length > 0 || analysis.salary.status === 'insufficient' || (analysis.salary.annualObservations?.length ?? 0) > 0) && (() => {
       const annualObservations = analysis.salary.annualObservations ?? [];
       const annualDisclosedCount = new Set(annualObservations.map(({ jobId }) => jobId)).size;
@@ -444,7 +474,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
   const [selected, setSelected] = useState<{ id: string; quote?: string; findingId?: string } | null>(null);
   const [hideCitations, setHideCitations] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
-  const [sourcePicker, setSourcePicker] = useState<{ postings: RunPosting[]; label: string } | null>(null);
+  const [sourcePicker, setSourcePicker] = useState<{ postings: RunPosting[]; label: string; evidence?: Evidence[]; target?: string } | null>(null);
   const [answer, setAnswer] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState(false);
@@ -616,7 +646,7 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
       {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
       {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
-    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label) => { setSelected(null); setSourcePicker({ postings: sources, label }); setGridOpen(true); }} />}
-    <PostingDialog postings={sourcePicker?.postings ?? run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id }); }} />
+    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}
+    <PostingDialog postings={sourcePicker?.postings ?? run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id, quote: sourcePicker?.evidence?.find((item) => item.jobId === id)?.quote, findingId: sourcePicker?.target }); }} />
   </main>;
 }

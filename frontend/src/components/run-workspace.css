@@ -199,6 +199,7 @@
 .pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
 .job-description-copy { margin: 0; padding: .9rem 1rem; border: 1px solid #e2e7ef; border-radius: .85rem; background: var(--run-paper); color: var(--run-ink); font: inherit; font-size: .9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 7px rgb(23 39 68 / 5%), 0 1px 2px rgb(23 39 68 / 4%); }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
+.posting-evidence-mark.experience-evidence-mark { background: #dce8ff; color: #173e9b; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }
 .posting-evidence-link:is(:hover, :focus-visible) { z-index: 2; }
 .posting-evidence-link:is(:hover, :focus-visible)::after {
@@ -268,4 +269,19 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .run-workspace *, .posting-dialog *, .clarification-dialog *, .run-workspace *::before, .run-workspace *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+.experience-report .experience-summary { margin: .3rem 0 1rem; color: #526078; }
+.experience-bars { display: grid; gap: .65rem; }
+.experience-bar-row { display: grid; grid-template-columns: minmax(7rem, 10rem) minmax(4rem, 1fr) 2rem; align-items: center; gap: .75rem; scroll-margin-block: 1rem; }
+.experience-bar-label { color: #35425a; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.experience-bar-track { position: relative; display: flex; width: 100%; min-width: 0; height: 1.75rem; align-items: center; padding: 0; overflow: hidden; border: 0; border-radius: .35rem; background: #edf1f8; cursor: pointer; }
+.experience-bar-fill { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: inherit; background: var(--run-blue, #2858df); }
+.experience-bar-track:disabled { cursor: default; }
+.experience-bar-count { color: #35425a; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.experience-report :focus-visible { outline: 3px solid var(--run-blue, #2858df); outline-offset: 2px; }
+.experience-bar-count { justify-self: end; }
+@media (max-width: 600px) {
+  .experience-bar-row { grid-template-columns: minmax(5.5rem, 7rem) minmax(3rem, 1fr) 1.5rem; gap: .5rem; }
+  .experience-bar-row .report-evidence { grid-column: 1 / -1; }
 }

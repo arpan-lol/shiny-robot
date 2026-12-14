@@ -35,11 +35,10 @@
 .annual-pay-svg:active { cursor: grabbing; }
 .annual-pay-posting-labels { display: flex; box-sizing: border-box; align-items: flex-start; padding-inline-start: 108px; }
 .annual-pay-posting-label-slot { display: flex; min-width: 0; flex: 0 0 auto; justify-content: center; padding-block-end: .35rem; }
-.annual-pay-posting-label { display: inline-flex; max-inline-size: 12rem; align-items: center; gap: .45rem; padding: .5rem .35rem; border: 1px solid transparent; border-radius: .45rem; color: #46536c; font-size: 1.05rem; font-weight: 580; white-space: nowrap; writing-mode: vertical-rl; }
-.annual-pay-posting-label.source-citation { font-size: 1.05rem !important; }
+.annual-pay-posting-label { display: inline-flex; max-inline-size: 8rem; align-items: center; gap: .3rem; padding: .35rem .25rem; border: 1px solid transparent; border-radius: .45rem; color: #46536c; font-size: .73rem; font-weight: 580; white-space: nowrap; writing-mode: vertical-rl; }
 .annual-pay-posting-label > span { overflow: hidden; text-overflow: ellipsis; }
 .annual-pay-posting-label:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
-.annual-pay-posting-label img { width: 1.5rem; height: 1.5rem; flex: 0 0 auto; object-fit: contain; }
+.annual-pay-posting-label img { width: 1rem; height: 1rem; flex: 0 0 auto; object-fit: contain; }
 .annual-pay-tooltip { position: absolute; z-index: 5; left: 50%; display: grid; width: max-content; max-width: min(22rem, calc(100vw - 2rem), calc(100% - 1rem)); gap: .3rem; padding: .85rem 1rem; transform: translate(-50%, calc(-100% - .55rem)); border: 1px solid #d5dce7; border-radius: .65rem; background: #fff; color: #26334c; box-shadow: 0 6px 20px rgb(23 39 68 / 16%); font-size: 1.05rem; line-height: 1.4; pointer-events: none; }
 .annual-pay-tooltip.is-below { transform: translate(-50%, .55rem); }
 .annual-pay-tooltip strong { font-size: 1.15rem; }

@@ -58,6 +58,7 @@ export interface ReportDimensions {
   workArrangements: Array<{ label: string; postingCount: number; evidence: AnalysisEvidence[] }>;
   qualifications: Array<{ label: string; requiredPostingCount: number; preferredPostingCount: number; requiredEvidence: AnalysisEvidence[]; preferredEvidence: AnalysisEvidence[] }>;
   experienceByRoleLevel?: Array<{ level: string; postingCount: number; minimumYears: number; medianYears: number; maximumYears: number; evidence: AnalysisEvidence[] }>;
+  experienceDistribution?: { reviewedPostingCount: number; postingCount: number; medianMinimumYears: number | null; groups: Array<{ minimumYears: number; postingCount: number; evidence: AnalysisEvidence[] }> };
 }
 export interface MarketAnalysis {
   postingCount: number; brief: string; marketPerspective?: string; jobDescription?: string; skills: AnalysisFinding[];
