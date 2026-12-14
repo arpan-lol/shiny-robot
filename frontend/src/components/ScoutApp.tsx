@@ -8,12 +8,12 @@ import CurrencyPicker from './CurrencyPicker';
 
 type ScoutSource = { id: string; label: string; available: boolean; enabled: boolean };
 const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources';
+const TARGET_PREF_KEY = 'talent-market-scout.scout.targetPostings';
 
-async function listSources(): Promise<ScoutSource[]> {
+async function loadSearchSettings(): Promise<{ sources: ScoutSource[]; defaultTargetPostings: number }> {
   const response = await fetch('/api/runs/sources');
   if (!response.ok) throw new Error('Search sources could not be loaded.');
-  const result = await response.json() as { sources?: ScoutSource[] };
-  return Array.isArray(result.sources) ? result.sources : [];
+  return response.json();
 }
 
 function field(form: FormData, name: string) {
@@ -31,6 +31,9 @@ export default function ScoutApp() {
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [defaultTargetPostings, setDefaultTargetPostings] = useState<number>();
+  const [targetPostings, setTargetPostings] = useState<number>();
+  const [targetDraft, setTargetDraft] = useState<string>();
   const [sources, setSources] = useState<ScoutSource[]>([]);
   const [selectedSources, setSelectedSources] = useState<string[]>([]);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);
@@ -40,14 +43,19 @@ export default function ScoutApp() {
   const settingsToggle = useRef<HTMLButtonElement>(null);
   const settingsClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    try {
+      const savedTarget = Number(window.localStorage.getItem(TARGET_PREF_KEY));
+      if (Number.isSafeInteger(savedTarget) && savedTarget > 0) setTargetPostings(savedTarget);
+    } catch { /* use the server default */ }
     setReady(true);
     if (window.location.hash === '#runs') setHistoryOpen(true);
   }, []);
 
   useEffect(() => {
     let current = true;
-    listSources().then((items) => {
+    loadSearchSettings().then(({ sources: items, defaultTargetPostings }) => {
       if (!current) return;
+      setDefaultTargetPostings(defaultTargetPostings);
       setSources(items);
       let stored: string[] | null = null;
       try {
@@ -65,6 +73,17 @@ export default function ScoutApp() {
   function changeSources(ids: string[]) {
     setSelectedSources(ids);
     try { window.localStorage.setItem(SOURCE_PREFS_KEY, JSON.stringify(ids)); } catch { /* preferences still apply for this session */ }
+  }
+
+  function saveSearchSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (targetDraft !== undefined) {
+      const target = Number(targetDraft);
+      if (!Number.isSafeInteger(target) || target < 1) return;
+      setTargetPostings(target);
+      try { window.localStorage.setItem(TARGET_PREF_KEY, String(target)); } catch { /* preference still applies for this session */ }
+    }
+    setSettingsOpen(false);
   }
 
   useEffect(() => {
@@ -123,6 +142,7 @@ export default function ScoutApp() {
       seniority: field(form, 'seniority'),
       workArrangement: field(form, 'workArrangement'),
       currency: field(form, 'currency'),
+      targetPostings,
       ...(sourcesLoaded && sources.length && selectedSources.slice().sort().join('|') !== sources.filter((source) => source.available && source.enabled).map((source) => source.id).sort().join('|') ? { sources: selectedSources } : {}),
     };
 
@@ -145,7 +165,7 @@ export default function ScoutApp() {
           <button ref={historyToggle} className="scout-history-toggle" type="button" aria-expanded={historyOpen} aria-haspopup="dialog" aria-controls="scout-history" onClick={() => setHistoryOpen((open) => !open)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg><span className="visually-hidden">Your runs</span>
           </button>
-          <button ref={settingsToggle} className="scout-settings-toggle" type="button" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)} aria-label="Search settings">
+          <button ref={settingsToggle} className="scout-settings-toggle" type="button" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { setTargetDraft(undefined); setSettingsOpen(true); }} aria-label="Search settings">
             <svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 1.3)"><path d="M10.3 2.8h3.4l.5 2.1c.6.2 1.2.5 1.7 1l2-.7 1.7 2.9-1.5 1.6v2l1.5 1.6-1.7 2.9-2-.7c-.5.4-1.1.8-1.7 1l-.5 2.1h-3.4l-.5-2.1a7 7 0 0 1-1.7-1l-2 .7-1.7-2.9L6 11.7v-2L4.4 8.1l1.7-2.9 2 .7c.5-.4 1.1-.8 1.7-1l.5-2.1Z"/><circle cx="12" cy="10.7" r="2.6"/></g></svg>
           </button>
         </nav>
@@ -192,9 +212,14 @@ export default function ScoutApp() {
 
       {settingsOpen && <>
         <button className="scout-settings-backdrop" type="button" aria-label="Close search settings" onClick={() => setSettingsOpen(false)} />
-        <section className="scout-settings-panel" role="dialog" aria-modal="true" aria-labelledby="scout-settings-title">
+        <form className="scout-settings-panel" role="dialog" aria-modal="true" aria-labelledby="scout-settings-title" onSubmit={saveSearchSettings}>
           <button ref={settingsClose} className="scout-settings-close" type="button" onClick={() => setSettingsOpen(false)} aria-label="Close search settings">×</button>
-          <h2 id="scout-settings-title">Search sources</h2>
+          <h2 id="scout-settings-title">Search settings</h2>
+          <label>Target postings
+            <input type="number" min={1} step={1} required={targetDraft !== undefined}
+              value={targetDraft ?? targetPostings ?? defaultTargetPostings ?? ''}
+              onChange={(event) => setTargetDraft(event.currentTarget.value)} />
+          </label>
           {!sourcesLoaded && <p role="status">Loading sources…</p>}
           {sourcesError && <p className="run-inline-message run-inline-error" role="alert">{sourcesError}</p>}
           <ul className="scout-source-list">{sources.map((source) => <li key={source.id}>
@@ -208,8 +233,8 @@ export default function ScoutApp() {
               </span>
             </label>
           </li>)}</ul>
-          <button type="button" className="scout-primary" onClick={() => setSettingsOpen(false)}>Done</button>
-        </section>
+          <button type="submit" className="scout-primary">Done</button>
+        </form>
       </>}
 
       <section className="scout-map" aria-label="Search area">

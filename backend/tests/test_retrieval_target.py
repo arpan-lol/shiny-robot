@@ -33,8 +33,7 @@ class SavedPages:
 
 
 class ModelStub:
-    def __init__(self, target, broader_queries=()):
-        self.target = target
+    def __init__(self, broader_queries=()):
         self.broader_queries = list(broader_queries)
         self.descriptions = []
         self.outlook_calls = 0
@@ -58,7 +57,7 @@ class ModelStub:
         return AIMessage(content="", tool_calls=[{
             "id": "plan", "name": "search_jobs", "args": {
                 "keywords": "Engineer", "country": "in", "location": None,
-                "start_date": today, "end_date": today, "target_postings": self.target,
+                "start_date": today, "end_date": today,
                 "broader_queries": self.broader_queries,
             },
         }])
@@ -83,11 +82,12 @@ class ModelStub:
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
     async def execute(self, target, *sources, broader_queries=()):
-        model = ModelStub(target, broader_queries)
+        model = ModelStub(broader_queries)
         service = RetrievalService(model, None, additional_sources=[
             SearchProvider(str(index), source) for index, source in enumerate(sources)
         ])
-        events = dict([item async for item in service.stream(StartRetrieval(role="Engineer", country="in"))])
+        intake = StartRetrieval(role="Engineer", country="in", targetPostings=target)
+        events = dict([item async for item in service.stream(intake)])
         self.assertEqual(events["end"]["status"], "retrieved")
         self.assertFalse(model.descriptions)
         request = AnalyseRetrieval(threadId=UUID(events["run"]["threadId"]), analyse=True)

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from backend import public_errors
+from backend.config import DEFAULT_TARGET_POSTINGS
 from backend.controllers.retrieval_controller import SOURCE_LABELS, retrieval_controller
 from backend.services.analysis_service import has_experience_distribution, public_analysis
 from backend.services.retrieval_service import RetrievalService
@@ -58,7 +59,7 @@ async def list_runs(runs: Runs):
 @router.get("/sources")
 async def list_sources(retrieval: Retrieval):
     available = retrieval.source_ids()
-    return {"sources": [
+    return {"defaultTargetPostings": DEFAULT_TARGET_POSTINGS, "sources": [
         {"id": source, "label": label, "available": source in available, "enabled": source in available}
         for source, label in SOURCE_LABELS.items()
     ]}

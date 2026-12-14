@@ -10,6 +10,7 @@ export interface ScoutIntake {
   workArrangement?: string;
   currency?: string;
   sources?: string[];
+  targetPostings?: number;
 }
 
 export interface JobPosting {

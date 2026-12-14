@@ -18,6 +18,7 @@ def _positive_env(name: str, default: int) -> int:
 JOOBLE_PROVIDER_DAILY_QUOTA = 100  # Account limit confirmed by Jooble.
 SERPAPI_PROVIDER_PAGE_SIZE = 10  # Google Jobs API does not accept a page-size override.
 ANALYSIS_BATCH_SIZE = _positive_env("SCOUT_ANALYSIS_BATCH_SIZE", 200)
+DEFAULT_TARGET_POSTINGS = 200
 MIN_CLARIFICATION_QUESTIONS = 1
 MAX_CLARIFICATION_QUESTIONS = 3
 MIN_COMPARABLE_PAY_POSTINGS = 2

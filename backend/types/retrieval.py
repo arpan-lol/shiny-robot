@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, StringConstraints, model_validator
 
+from backend.config import DEFAULT_TARGET_POSTINGS
+
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CountryCode = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z]{2}$")]
 Status = Literal["retrieved", "empty", "failed", "unavailable", "analysed", "analysis_failed"]
@@ -31,6 +33,7 @@ class StartRetrieval(BaseModel):
     currency: NonBlank | None = None
     places: list[SearchPlace] = Field(default_factory=list)
     sources: list[NonBlank] | None = None
+    target_postings: PositiveInt = Field(default=DEFAULT_TARGET_POSTINGS, alias="targetPostings", strict=True)
 
 
 class ClarificationField(BaseModel):

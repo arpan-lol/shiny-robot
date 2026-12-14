@@ -67,7 +67,6 @@ class SearchToolKeywords(BaseModel):
     keywords: str
     start_date: str
     end_date: str
-    target_postings: int
     broader_queries: list[str]
 
 
@@ -230,12 +229,14 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 
         @tool(args_schema=schema)
         async def search_jobs(
-            keywords: str, start_date: str, end_date: str, target_postings: int,
+            keywords: str, start_date: str, end_date: str,
             broader_queries: list[str],
             country: str | None = None, location: str | None = None,
         ) -> RetrievalState:
             """Retrieve job listings using the selected role keywords and requested market."""
-            plan = SearchPlan(keywords=keywords, startDate=start_date, endDate=end_date, targetPostings=target_postings)
+            plan = SearchPlan(
+                keywords=keywords, startDate=start_date, endDate=end_date, targetPostings=request.target_postings,
+            )
             if plan.end_date > today:
                 raise ValueError("The planned end date cannot be in the future.")
             variants = {}
@@ -259,8 +260,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             return {**result, "broader_queries": queries}
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
-        intake = request.model_dump(exclude_none=True, exclude_defaults=True)
-        intake.pop("sources", None)
+        intake = request.model_dump(exclude={"sources", "target_postings"}, exclude_none=True, exclude_defaults=True)
         if request.places:
             intake["places"] = [place.model_dump(exclude={"id"}, exclude_none=True) for place in request.places]
         today = datetime.now(timezone.utc).date()
