@@ -12,7 +12,7 @@ from html import escape
 from itertools import combinations
 from math import isfinite
 from random import random
-from statistics import median, quantiles
+from statistics import mean, median, quantiles
 from typing import Literal
 from urllib.parse import quote as url_quote
 
@@ -156,6 +156,18 @@ class OutlookArguments(BaseModel):
     evidence: list[EvidenceArguments]
 
 
+class SearchDecisionArguments(BaseModel):
+    action: Literal["finish", "next_page", "broaden"]
+    keywords: str | None
+    recommendation_at_stake: str | None
+    reason: str | None
+
+
+class MarketDecisionArguments(BaseModel):
+    outlook: OutlookArguments
+    search_decision: SearchDecisionArguments
+
+
 class ExtractionArguments(BaseModel):
     skills: list[FindingArguments]
     pay: list[PayArguments]
@@ -185,9 +197,9 @@ def record_evidence(
     """Submit evidence extracted from the supplied postings."""
 
 
-@tool(args_schema=OutlookArguments)
-def record_hiring_outlook(label: HiringOutlookLabel, reason: str, evidence: list[EvidenceArguments]) -> None:
-    """Submit one hiring outlook supported by the retrieved sample."""
+@tool(args_schema=MarketDecisionArguments)
+def record_market_decision(outlook: OutlookArguments, search_decision: SearchDecisionArguments) -> None:
+    """Submit the hiring outlook and decide whether another search would improve the brief."""
 
 
 def _matches_source(evidence: JobEvidence, jobs: dict[str, dict]) -> bool:
@@ -764,10 +776,13 @@ async def _extract(
         {"jobId": ref, **{key: job[key] for key in ("title", "location", "description", "cohorts") if key in job}}
         for ref, job in batch.items()
     ]
+    covers_sample = not partial_description and len(jobs) == context["retrieved_posting_count"]
     payload = {
         **context,
-        "batch_covers_sample": not partial_description and len(jobs) == context["retrieved_posting_count"],
+        "batch_covers_sample": covers_sample,
         "partial_description": partial_description,
+        "more_pages_available": covers_sample and context["more_pages_available"],
+        "can_broaden": covers_sample and context["can_broaden"],
         "postings": postings,
     }
     messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
@@ -914,34 +929,82 @@ async def _extract_available(
         )]
 
 
-async def _assess_outlook(
-    model: BaseChatModel, context: dict, skills: list[ReportFinding],
-    salary: SalaryBrief, jobs: dict[str, dict],
-) -> HiringOutlook | None:
-    signals = []
-    for group_name, findings in (("skills", skills), ("advertised pay", salary.groups)):
-        for finding in findings:
-            exact = [item for item in finding.evidence if _matches_source(item, jobs)]
-            if not exact:
-                continue
-            example = exact[0]
-            label = _pay_band(finding) if isinstance(finding, SalaryGroup) else finding.label
-            signals.append({
-                "kind": group_name,
-                "finding": label,
-                "verifiedPostingCount": len(exact),
-                "example": example.model_dump(),
-            })
-    if not signals:
-        return None
+def _combined_findings(
+    context: dict, skills: list[ReportFinding], salary: SalaryBrief, jobs: dict[str, dict],
+    extractions: list[Extraction], failed_posting_ids: set[str], *, role: str,
+) -> dict:
+    skill_signals = []
+    for finding in skills:
+        exact = [item for item in finding.evidence if _matches_source(item, jobs)]
+        skill_signals.append({
+            "label": finding.label,
+            "postingCount": len(finding.evidence),
+            "verifiedPostingCount": len(exact),
+            "example": exact[0].model_dump() if exact else None,
+        })
 
-    payload = {
+    pay_by_currency: dict[str, list[AnnualPayPoint]] = defaultdict(list)
+    for point in salary.annual_observations:
+        pay_by_currency[point.currency].append(point)
+    annual_pay = []
+    for currency, points in sorted(pay_by_currency.items()):
+        complete = [point for point in points if point.kind in {"range", "fixed"}]
+        lower = [point.minimum for point in complete if point.minimum is not None]
+        upper = [point.maximum for point in complete if point.maximum is not None]
+        example = next((point for point in complete + points if _matches_source(point, jobs)), None)
+        annual_pay.append({
+            "currency": currency,
+            "period": "year",
+            "annualizedPostingCount": len(points),
+            "completePostingCount": len(complete),
+            "averageLower": mean(lower) if lower else None,
+            "averageUpper": mean(upper) if upper else None,
+            "medianLower": median(lower) if lower else None,
+            "medianUpper": median(upper) if upper else None,
+            "example": JobEvidence(jobId=example.job_id, quote=example.quote).model_dump() if example else None,
+        })
+
+    experience_by_job: dict[str, ExperienceObservation] = {}
+    for extraction in extractions:
+        for item in extraction.experience_requirements:
+            if item.job_id not in failed_posting_ids and _matches_source(item, jobs):
+                experience_by_job.setdefault(item.job_id, item)
+    years = [item.minimum_years for item in experience_by_job.values()]
+    example_experience = next(iter(experience_by_job.values()), None)
+    return {
+        "role": role,
+        "current_keywords": context["keywords"],
         "keywords": context["tried_keywords"],
         "markets": context["markets"],
+        "constraints": context["constraints"],
         "retrieved_posting_count": len(jobs),
+        "reviewed_posting_count": len(jobs) - len(failed_posting_ids),
         "employer_count": len(_employer_names(jobs.values())),
-        "signals": signals,
+        "more_pages_available": context["more_pages_available"] and not failed_posting_ids,
+        "can_broaden": context["can_broaden"] and not failed_posting_ids,
+        "skills": skill_signals,
+        "pay": {
+            "disclosedPostingCount": salary.disclosure.disclosed_posting_count if salary.disclosure else 0,
+            "annualByCurrency": annual_pay,
+        },
+        "experience": {
+            "postingCount": len(years),
+            "averageMinimumYears": mean(years) if years else None,
+            "medianMinimumYears": median(years) if years else None,
+            "example": JobEvidence(jobId=example_experience.job_id, quote=example_experience.quote).model_dump()
+            if example_experience else None,
+        },
     }
+
+
+async def _assess_outlook(
+    model: BaseChatModel, payload: dict, jobs: dict[str, dict],
+) -> tuple[HiringOutlook, SearchDecisionArguments] | None:
+    if not (
+        payload["skills"] or payload["pay"]["disclosedPostingCount"] or payload["experience"]["postingCount"]
+        or payload["more_pages_available"] or payload["can_broaden"]
+    ):
+        return None
     model = without_transport_retries(model)
     for attempt in range(MAX_MODEL_RETRIES + 1):
         await trace_event("outlook.input", payload)
@@ -949,15 +1012,15 @@ async def _assess_outlook(
         azure_response_headers.set({})
         try:
             decision = await model.bind_tools(
-                [record_hiring_outlook], tool_choice="required", strict=True, parallel_tool_calls=False,
+                [record_market_decision], tool_choice="required", strict=True, parallel_tool_calls=False,
             ).ainvoke(messages)
         except Exception as error:
             await trace_event("outlook.error", {"attempt": attempt, "error": error})
             kind = _failure_kind(error)
             if kind not in {"rate", "transient", "context"} or attempt == MAX_MODEL_RETRIES:
                 break
-            if kind in {"rate", "context"} and len(payload["signals"]) > 1:
-                payload = {**payload, "signals": payload["signals"][::2]}
+            if kind in {"rate", "context"} and len(payload["skills"]) > 1:
+                payload = {**payload, "skills": payload["skills"][::2]}
             elif kind == "context":
                 break
             if kind != "context":
@@ -967,19 +1030,21 @@ async def _assess_outlook(
             if decision.response_metadata.get("normalized_finish_reason") in {"refusal", "content_filter"}:
                 break
             (call,) = decision.tool_calls
-            if call["name"] != record_hiring_outlook.name:
+            if call["name"] != record_market_decision.name:
                 raise ValueError("Unexpected hiring outlook tool")
-            args = OutlookArguments.model_validate(call["args"])
-            supplied = {(item["example"]["jobId"], item["example"]["quote"]) for item in payload["signals"]}
-            args.evidence = [item for item in args.evidence if (item.jobId, item.quote) in supplied]
-            outlook = _verified_outlook(args, jobs)
+            args = MarketDecisionArguments.model_validate(call["args"])
+            signals = [*payload["skills"], *payload["pay"]["annualByCurrency"], payload["experience"]]
+            supplied = {(example["jobId"], example["quote"]) for item in signals if (example := item["example"])}
+            args.outlook.evidence = [item for item in args.outlook.evidence if (item.jobId, item.quote) in supplied]
+            outlook = _verified_outlook(args.outlook, jobs)
             if outlook is None:
                 raise ValueError("Hiring outlook lacked a usable reason or source citation")
         except (AttributeError, KeyError, ValidationError, ValueError) as error:
             await trace_event("outlook.error", {"attempt": attempt, "error": error})
             continue
         await trace_event("outlook.result", outlook)
-        return outlook
+        await trace_event("outlook.search_decision", args.search_decision)
+        return outlook, args.search_decision
     raise AnalysisError("The hiring outlook could not be assessed.")
 
 
@@ -1551,6 +1616,10 @@ async def analyse_postings(
     )
     latest = new_extractions or previous
     tried = {" ".join(term.casefold().split()) for term in context["tried_keywords"]}
+    posting_batches = [item for item in extractions if item.batch_has_postings]
+    role = state.get("request", {}).get("role") or state["search_keywords"]
+    outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
+    outlook_failed = bool(failed_posting_ids and outlook is None)
     suggestion = next(
         (item.broader_keywords for item in reversed(latest)
          if item.broader_keywords and " ".join(item.broader_keywords.casefold().split()) not in tried),
@@ -1559,6 +1628,8 @@ async def analyse_postings(
     gap = next((item.more_evidence_reason for item in reversed(latest) if item.more_evidence_reason), None)
     if not context["can_broaden"]:
         suggestion = None
+    if not context["more_pages_available"]:
+        gap = None
     notes = _run_notes(state)
     if failed_posting_ids:
         notes.assumptions.append(
@@ -1567,17 +1638,26 @@ async def analyse_postings(
         suggestion = gap = None
         if not jobs.keys() - failed_posting_ids:
             raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
-    role = state.get("request", {}).get("role") or notes.keywords
-    posting_batches = [item for item in extractions if item.batch_has_postings]
-    outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
-    needs_more_search = bool(suggestion or (gap and context["more_pages_available"]))
-    outlook_failed = bool(failed_posting_ids and outlook is None)
-    if posting_batches and outlook is None and not needs_more_search:
+    if len(posting_batches) > 1:
+        suggestion = gap = None
+        payload = _combined_findings(context, skills, salary, jobs, extractions, failed_posting_ids, role=role)
         try:
-            outlook = await _assess_outlook(model, context, skills, salary, jobs)
-            outlook_failed = outlook is None and outlook_failed
+            result = await _assess_outlook(model, payload, jobs)
         except AnalysisError:
             outlook_failed = True
+        else:
+            if result is not None:
+                outlook, decision = result
+                outlook_failed = False
+                reason = (decision.reason or "").strip()
+                recommendation = (decision.recommendation_at_stake or "").strip()
+                if reason and recommendation:
+                    if decision.action == "broaden" and payload["can_broaden"]:
+                        keywords = " ".join((decision.keywords or "").split())
+                        if keywords and keywords.casefold() not in tried:
+                            suggestion = keywords
+                    elif decision.action == "next_page" and payload["more_pages_available"]:
+                        gap = reason
     if outlook is None and not outlook_failed:
         outlook = HiringOutlook(
             label="Insufficient evidence",

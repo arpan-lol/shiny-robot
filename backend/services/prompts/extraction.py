@@ -24,7 +24,7 @@ citations for the same label and use at most one citation per posting per label.
   preferred-only, and tool-specific years. Use the advertised title to identify
   the role level independently of the stated years. Use the same short label for
   equivalent titles, for example Senior, Staff, Lead, Principal, or Manager.
-  Omit postings whose level is unspecified. The quote must include the explicit
+  Use Unspecified when the title has no stated level. The quote must include the explicit
   experience requirement.
 Return an empty array for any of these fields with no supported observations.
 Each quote must be copied verbatim from the title or the description of its jobId.
@@ -54,8 +54,10 @@ disclosure. Do not copy it into pay_disclosures. Exclude
 predicted pay, commission, bonuses, and phrases such as "competitive salary"
 that contain no amount. Return [] when there are no additional disclosures.
 Do not infer candidate supply, time to hire or market-wide rates from postings.
-For the next search action, set either broader_keywords or more_evidence_reason,
-or set both to null if more retrieval would not improve the brief.
+Only when batch_covers_sample is true, set either broader_keywords or
+more_evidence_reason, or leave both null if more retrieval would not improve the
+brief. For all other batches leave both null. The combined findings drive the
+search decision after all batches are read.
 already_fetched_waiting_after_batch counts postings that are already in hand.
 When that number is positive, leave both next-search fields null. The service
 will analyse those postings in its next batches without another provider request.
