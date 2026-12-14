@@ -29,7 +29,7 @@ export interface JobPosting {
   cohorts?: string[];
 }
 
-export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; loadMore: true } | { threadId: string; analyse: true } | { threadId: string; rerun: true };
+export type RunRequest = ScoutIntake | { threadId: string; answer: string } | { threadId: string; analyse: true } | { threadId: string; rerun: true };
 
 export interface AnalysisEvidence { jobId: string; quote: string }
 export type EvidenceConfidence = 'High' | 'Medium' | 'Low';
@@ -93,7 +93,7 @@ export interface MarketAnalysis {
     publicationPlan: string;
     clientDecisions: string;
   };
-  hiringDifficulty?: { status: 'assessed' | 'insufficient' | 'unavailable'; message: string }; markdown?: string; broaderKeywords?: string;
+  hiringDifficulty?: { status: 'assessed' | 'insufficient' | 'unavailable'; message: string }; markdown?: string;
 }
 
 type EndStatus = 'retrieved' | 'empty' | 'failed' | 'unavailable' | 'analysed' | 'analysis_failed';
@@ -103,7 +103,7 @@ type EventPayloads = {
   questions: { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
   job: JobPosting;
   analysis: MarketAnalysis;
-  end: { status: EndStatus; hasMore: boolean; message?: string };
+  end: { status: EndStatus; message?: string };
 };
 
 export type RunEvent = {

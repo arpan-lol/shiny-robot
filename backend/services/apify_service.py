@@ -1,6 +1,5 @@
 """Run an explicitly selected Apify job-search Actor."""
 
-import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urljoin
@@ -38,7 +37,6 @@ _DIRECT_FIELDS = {
 class ApifyClient:
     api_token: str = field(repr=False)
     actor_id: str
-    max_total_charge_usd: float
 
     def supports_country(self, country: str) -> bool:
         actor_id = self.actor_id.replace("~", "/")
@@ -50,18 +48,14 @@ class ApifyClient:
 
     async def page(self, keywords: str, cohort: Cohort) -> JobPage:
         actor_id = self.actor_id.replace("~", "/")
-        if (
-            not self.api_token or actor_id not in SUPPORTED_ACTORS
-            or not math.isfinite(self.max_total_charge_usd) or self.max_total_charge_usd <= 0
-        ):
-            raise JobSourceUnavailable("Apify requires a token, a supported Actor and a spending cap.")
+        if not self.api_token or actor_id not in SUPPORTED_ACTORS:
+            raise JobSourceUnavailable("Apify requires a token and a supported Actor.")
 
         country = cohort["country"]
         if not self.supports_country(country):
             raise JobSourceError("The selected Apify Actor does not support this country.")
         body = _actor_input(actor_id, keywords, country, cohort["location"])
         params = {
-            "maxTotalChargeUsd": str(self.max_total_charge_usd),
             "restartOnError": "false",
         }
         if fields := _DIRECT_FIELDS.get(actor_id):

@@ -17,7 +17,7 @@ from backend.services.employer_feeds import country_name
 from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
-    AnalyseRetrieval, AnswerQuestions, ClarificationAnswer, ClarificationField, LoadMore,
+    AnalyseRetrieval, AnswerQuestions, ClarificationAnswer, ClarificationField,
     RetrievalRequest, StartRetrieval,
 )
 
@@ -199,14 +199,6 @@ class RunService:
         clarification_value(response, fields)
         self._launch(run_id, AnswerQuestions(threadId=run_id, **response.model_dump()))
 
-    async def more(self, run_id: UUID) -> None:
-        row = await self.get(run_id)
-        events = await asyncio.to_thread(self.store.after, run_id, 0)
-        last_outcome = next((event.payload for event in reversed(events) if event.event == "end"), {})
-        if row["status"] != "completed" or not last_outcome.get("hasMore"):
-            raise RunConflict("There are no further pages available for this run.")
-        self._launch(run_id, LoadMore(threadId=run_id, loadMore=True))
-
     def _launch(self, run_id: UUID, request: RetrievalRequest) -> None:
         if run_id in self._tasks:
             raise RunConflict("This run already has an active action.")
@@ -245,8 +237,8 @@ class RunService:
             if waiting:
                 await self._activity(run_id, "awaiting_answer", "Waiting for your answer.")
                 return
-            if outcome.get("status") == "empty" and not outcome.get("canBroaden"):
-                await self._activity(run_id, "completed", "No postings matched the search.")
+            if outcome.get("status") == "empty":
+                await self._activity(run_id, "completed", outcome.get("message") or "No postings matched the search.")
                 return
             if outcome.get("status") not in {"retrieved", "empty"}:
                 await self._activity(run_id, "failed", outcome.get("message") or "The search could not be completed.")
@@ -269,7 +261,7 @@ class RunService:
         report = None
         outcome: dict = {}
         request = AnalyseRetrieval(threadId=run_id, analyse=True)
-        async for event, payload in self.retrieval.stream(request, auto_refine=True):
+        async for event, payload in self.retrieval.stream(request):
             if event == "analysis":
                 report = payload
             elif event == "end":

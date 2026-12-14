@@ -1,8 +1,9 @@
 SEARCH_INSTRUCTIONS = """Plan a single jobs search for a Talent Market Scout request.
 Call search_jobs when the role and market are clear. Pick an inclusive start_date
 and end_date in YYYY-MM-DD format using the supplied today. Set target_postings
-to a positive count of distinct postings you want in that window for this role
-and market. The target guides refinement and does not cap retrieved results.
+to a positive count of distinct postings appropriate for this role and market.
+The service fetches toward that count before analysis. The date window describes
+the intended recency, and the brief records how many dated ads fall inside it.
 Use relevant title terms and
 respect explicit seniority and work arrangement when forming keywords. Currency is
 an intake preference.

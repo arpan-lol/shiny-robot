@@ -1,0 +1,122 @@
+import json
+import unittest
+from uuid import UUID
+
+from langchain_core.messages import AIMessage, AIMessageChunk
+
+from backend.services.job_source import JobPage, JobSourceUnavailable
+from backend.services.parallel_search import SearchProvider
+from backend.services.retrieval_service import RetrievalService
+from backend.types.retrieval import AnalyseRetrieval, Job, StartRetrieval
+
+
+class SavedPages:
+    def __init__(self, pages):
+        self.responses = pages
+        self.calls = []
+
+    def supports_country(self, country):
+        return country == "in"
+
+    async def page(self, keywords, cohort):
+        cursor = cohort["cursor"]
+        self.calls.append(cursor)
+        page = self.responses[cursor]
+        if isinstance(page, Exception):
+            raise page
+        ids, next_cursor = page
+        return JobPage(
+            [Job(id=f"job-{number}", title="Engineer", description=f"Description {number}. SQL required.") for number in ids],
+            0,
+            next_cursor,
+        )
+
+
+class ModelStub:
+    def __init__(self, target):
+        self.target = target
+        self.descriptions = []
+        self.outlook_calls = 0
+
+    def bind_tools(self, tools, *, parallel_tool_calls, strict, tool_choice):
+        assert strict and tool_choice == "required" and not parallel_tool_calls
+        self.tool_name = tools[0].name
+        return self
+
+    async def ainvoke(self, messages):
+        payload = json.loads(messages[-1][1])
+        if self.tool_name == "record_hiring_outlook":
+            self.outlook_calls += 1
+            assert "can_broaden" not in payload
+            return AIMessage(content="", tool_calls=[{
+                "id": "outlook", "name": self.tool_name, "args": {
+                    "outlook": {"label": "Insufficient evidence", "reason": "No hiring friction observed.", "evidence": []},
+                },
+            }])
+        today = payload["today"]
+        return AIMessage(content="", tool_calls=[{
+            "id": "plan", "name": "search_jobs", "args": {
+                "keywords": "Engineer", "country": "in", "location": None,
+                "start_date": today, "end_date": today, "target_postings": self.target,
+            },
+        }])
+
+    async def astream(self, messages):
+        payload = json.loads(messages[-1][1])
+        assert self.tool_name == "record_evidence"
+        self.descriptions.extend(item["description"] for item in payload["postings"])
+        first = payload["postings"][0]
+        skill = {"label": "SQL", "evidence": [{
+            "jobId": first["jobId"], "sourceSkill": "SQL", "quote": "SQL required.",
+        }]}
+        keys = (
+            "skills", "pay", "pay_disclosures", "work_arrangements", "required_qualifications",
+            "preferred_qualifications", "experience_requirements",
+        )
+        yield AIMessageChunk(content="", tool_call_chunks=[{
+            "id": "extract", "name": "record_evidence",
+            "args": json.dumps({**dict.fromkeys(keys, []), "skills": [skill], "outlook": None}), "index": 0,
+        }])
+
+
+class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
+    async def execute(self, target, *sources):
+        model = ModelStub(target)
+        service = RetrievalService(model, None, additional_sources=[
+            SearchProvider(str(index), source) for index, source in enumerate(sources)
+        ])
+        events = dict([item async for item in service.stream(StartRetrieval(role="Engineer", country="in"))])
+        self.assertEqual(events["end"]["status"], "retrieved")
+        self.assertFalse(model.descriptions)
+        request = AnalyseRetrieval(threadId=UUID(events["run"]["threadId"]), analyse=True)
+        report = dict([item async for item in service.stream(request)])["analysis"]
+        self.assertEqual(len(model.descriptions), report["postingCount"])
+        self.assertEqual(len(set(model.descriptions)), report["postingCount"])
+        return report
+
+    async def test_pages_past_old_budget_and_keep_entire_final_page(self):
+        pages = {
+            (str(index) if index else None): (range(index * 60, (index + 1) * 60), str(index + 1))
+            for index in range(7)
+        }
+        source = SavedPages(pages)
+        duplicate = SavedPages({None: (range(12), None)})
+        report = await self.execute(417, source, duplicate)
+        self.assertEqual(source.calls, [None, "1", "2", "3", "4", "5", "6"])
+        self.assertEqual(report["hiringOutlook"]["label"], "Insufficient evidence")
+        self.assertEqual(report["reviewedPostingCount"], 420)
+        self.assertNotIn("Partial brief", report["marketPerspective"])
+
+    async def test_partial_brief_after_cursor_repeats_and_other_source_rejects(self):
+        source = SavedPages({
+            None: (range(70), "second"),
+            "second": (range(70, 110), "third"),
+            "third": (range(110, 137), "second"),
+        })
+        unavailable = SavedPages({None: JobSourceUnavailable("Provider quota exhausted.")})
+        report = await self.execute(200, source, unavailable)
+        self.assertEqual(source.calls, [None, "second", "third"])
+        self.assertEqual(unavailable.calls, [None])
+        self.assertEqual(report["reviewedPostingCount"], 137)
+        self.assertIn("137 of 200", report["marketPerspective"])
+        self.assertIn("137 of 200", report["markdown"])

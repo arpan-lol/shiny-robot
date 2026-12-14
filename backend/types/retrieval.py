@@ -61,13 +61,6 @@ class AnswerQuestions(ClarificationAnswer):
     thread_id: UUID = Field(alias="threadId")
 
 
-class LoadMore(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    thread_id: UUID = Field(alias="threadId")
-    load_more: Literal[True] = Field(alias="loadMore")
-
-
 class AnalyseRetrieval(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -75,14 +68,7 @@ class AnalyseRetrieval(BaseModel):
     analyse: Literal[True]
 
 
-class RerunRetrieval(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    thread_id: UUID = Field(alias="threadId")
-    rerun: Literal[True]
-
-
-RetrievalRequest = StartRetrieval | AnswerQuestions | LoadMore | AnalyseRetrieval | RerunRetrieval
+RetrievalRequest = StartRetrieval | AnswerQuestions | AnalyseRetrieval
 
 
 class SearchKeywords(BaseModel):
@@ -349,9 +335,7 @@ class AnalysisBrief(BaseModel):
     observed_demand: ObservedDemand | None = Field(default=None, alias="observedDemand")
     hiring_outlook: HiringOutlook | None = Field(default=None, alias="hiringOutlook")
     hiring_difficulty: HiringDifficulty = Field(alias="hiringDifficulty")
-    broader_keywords: NonBlank | None = Field(default=None, alias="broaderKeywords")
     markdown: str
-    more_evidence_reason: str | None = Field(default=None, alias="moreEvidenceReason")
 
 
 class Cohort(TypedDict):
@@ -367,7 +351,6 @@ class Cohort(TypedDict):
 class Outcome(TypedDict):
     status: Status
     hasMore: bool
-    canBroaden: NotRequired[bool]
     message: NotRequired[str]
 
 
@@ -381,6 +364,7 @@ class SourceAreaProgress(TypedDict):
     attempts: int
     cursor: str | None
     has_more: bool
+    seen_cursors: NotRequired[list[str]]
 
 
 class SourceProgress(TypedDict, total=False):
@@ -393,9 +377,6 @@ class RetrievalState(TypedDict, total=False):
     clarification_fields: list[dict]
     provider_calls: int
     provider_progress: dict[str, SourceProgress]
-    can_broaden: bool
-    tried_keywords: list[str]
-    requested_keywords: str | None
     analysed_job_ids: list[str]
     extracted_evidence: list[dict]
     retrieval_stop: str | None
@@ -408,6 +389,5 @@ class RetrievalState(TypedDict, total=False):
     jobs: dict[str, dict]
     outcome: Outcome
     action: Literal["search", "analyse"]
-    auto_refine: bool
     analysis: dict | None
     analysis_error: str | None

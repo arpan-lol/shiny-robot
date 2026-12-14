@@ -90,16 +90,6 @@ async def answer_run(run_id: UUID, body: ClarificationAnswer, runs: Runs):
     return {"id": run_id}
 
 
-@router.post("/{run_id}/more", status_code=202)
-async def get_more(run_id: UUID, runs: Runs):
-    await find_run(run_id, runs)
-    try:
-        await runs.more(run_id)
-    except RunConflict:
-        raise HTTPException(409, public_errors.ACTION_CONFLICT) from None
-    return {"id": run_id}
-
-
 @router.get("/{run_id}/events", response_class=EventSourceResponse)
 async def run_events(
     run_id: UUID, runs: Runs,

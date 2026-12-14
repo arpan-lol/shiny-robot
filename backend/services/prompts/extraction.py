@@ -65,27 +65,9 @@ disclosure. Do not copy it into pay_disclosures. Exclude
 predicted pay, commission, bonuses, and phrases such as "competitive salary"
 that contain no amount. Return [] when there are no additional disclosures.
 Do not infer candidate supply, time to hire or market-wide rates from postings.
-Only when batch_covers_sample is true, set either broader_keywords or
-more_evidence_reason, or leave both null if more retrieval would not improve the
-brief. For all other batches leave both null. The combined findings drive the
-search decision after all batches are read.
-When search_plan is present, compare datedPostingsInWindow with targetPostings
-as a sample-size signal. A shortfall matters if another search could improve the
-brief. The retrieved sample can include undated ads and ads outside the window.
-already_fetched_waiting_after_batch counts postings that are already in hand.
-When that number is positive, leave both next-search fields null. The service
-will analyse those postings in its next batches without another provider request.
-Set broader_keywords only when can_broaden is true and the available postings
-give thin evidence that a less restrictive, closely related role search could
-improve. Change the role keywords and keep the same locations, seniority and
-work arrangement. Omit geography in the keywords. Do not repeat any search
-in tried_keywords. An empty sample can justify broadening. A partial batch
-alone cannot, so use the earlier evidence counts for the same search.
-Set more_evidence_reason only when more_pages_available is true and another
-page of the same query could realistically resolve a specific evidence gap.
-Never use absent pay or unknown candidate supply alone to justify more search.
-When partial_description is true, read the supplied section of the posting.
-Use only claims supported by that section and leave both next-search fields null.
+When search_plan is present, use the planned window as context. The retrieved
+sample can include undated ads and ads outside the window.
+When partial_description is true, use only evidence in the supplied section.
 When batch_covers_sample is true and there are postings, provide an outlook.
 Otherwise set outlook to null because this batch does not cover the sample.
 """ + OUTLOOK_RULES

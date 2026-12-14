@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
-from langchain_core.runnables.config import DEFAULT_RECURSION_LIMIT
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_stream_writer
@@ -18,10 +17,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from backend import public_errors
-from backend.config import (
-    MAX_CLARIFICATION_QUESTIONS, MAX_SEARCH_BROADENINGS, MIN_CLARIFICATION_QUESTIONS,
-    SERPAPI_CALL_BUDGET,
-)
+from backend.config import MAX_CLARIFICATION_QUESTIONS, MIN_CLARIFICATION_QUESTIONS
 from backend.services.analysis_service import AnalysisError, analyse_postings
 from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobSource
@@ -35,12 +31,9 @@ from backend.types.retrieval import (
     ClarificationAnswer,
     ClarificationField,
     Cohort,
-    LoadMore,
     Outcome,
-    RerunRetrieval,
     RetrievalRequest,
     RetrievalState,
-    SearchKeywords,
     SearchPlan,
     SearchPlace,
     SearchTerms,
@@ -103,18 +96,6 @@ def _outcome(status: Status, has_more: bool = False, message: str | None = None)
     return result
 
 
-def _refinement(state: RetrievalState) -> tuple[str | None, str] | None:
-    if not state.get("auto_refine") or not (brief := state.get("analysis")):
-        return None
-    keywords = " ".join((brief.get("broaderKeywords") or "").split())
-    tried = {" ".join(term.casefold().split()) for term in state.get("tried_keywords", [])}
-    if state.get("can_broaden") and keywords and keywords.casefold() not in tried:
-        return keywords, f"Broadening the search to {keywords}."
-    if state.get("outcome", {}).get("hasMore") and (reason := brief.get("moreEvidenceReason")):
-        return None, reason
-    return None
-
-
 def _cohort(
     country: str,
     location: str | None,
@@ -155,89 +136,71 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         selected = state.get("request", {}).get("sources")
         return providers if selected is None else [provider for provider in providers if provider.name in selected]
 
-    async def fetch_pages(state: RetrievalState, keywords: str, cohorts: list[Cohort]) -> RetrievalState:
+    async def fetch_to_target(
+        state: RetrievalState, plan: SearchPlan, cohorts: list[Cohort],
+    ) -> RetrievalState:
         providers = selected_providers(state)
         writer = get_stream_writer()
-        requested = state.get("requested_keywords")
-        broaden = requested is not None
-        tried_keywords = [*state.get("tried_keywords", [])]
-        if keywords not in tried_keywords:
-            tried_keywords.append(keywords)
-        writer({"activity": {"phase": "searching", "message": f"Searching for {keywords}."}})
-        progress = state.get("provider_progress", {})
-        results = await fetch_parallel(providers, keywords, cohorts, progress, broaden=broaden)
-        merge = PostingMerge(state.get("jobs", {}), state.get("analysed_job_ids", []))
-        active_cohorts = [cohort.copy() for cohort in cohorts]
-        by_label = {cohort["label"]: cohort for cohort in active_cohorts}
-        errors = []
-        updates = {}
-        successful_pages = 0
-        for provider, result in zip(providers, results, strict=True):
-            progress = {**progress, provider.name: result.progress}
-            errors.extend(result.errors)
-            for cohort, page in result.pages:
-                if page.invalid_rows and not page.jobs:
-                    errors.append(f"{provider.name} · {cohort['label']}: no usable job records.")
-                    continue
-                successful_pages += 1
-                by_label[cohort["label"]]["searched"] = True
-                if page.invalid_rows:
-                    errors.append(f"{provider.name} · {cohort['label']}: some records could not be read.")
-        for provider, market, job in round_robin_rows(providers, results, cohorts, merge.jobs):
-            row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
-            if update := merge.add(row, market, provider):
-                updates[update["id"]] = update
-        for payload in updates.values():
-            writer(payload)
+        writer({"activity": {"phase": "searching", "message": f"Searching for {plan.keywords}."}})
+        progress = {}
+        merge = PostingMerge({}, [])
+        by_label = {cohort["label"]: cohort for cohort in cohorts}
+        errors: list[str] = []
+        successful = False
 
-        posting_count = len(merge.jobs)
-        has_more = has_search_capacity(providers, active_cohorts, progress)
-        can_broaden = len(tried_keywords) <= MAX_SEARCH_BROADENINGS and has_search_capacity(
-            providers, active_cohorts, progress, broaden=True,
-        )
-        stop = None
-        if not has_more and not can_broaden:
-            stop = "There are no further eligible pages or search requests."
-        if state.get("auto_refine") and not successful_pages:
-            status = "failed"
-        elif posting_count:
+        while len(merge.jobs) < plan.target_postings and has_search_capacity(providers, cohorts, progress):
+            before = len(merge.jobs)
+            results = await fetch_parallel(providers, plan.keywords, cohorts, progress)
+            for provider, result in zip(providers, results, strict=True):
+                if result.progress.get("attempts"):
+                    progress[provider.name] = result.progress
+                errors.extend(result.errors)
+                for cohort, page in result.pages:
+                    if page.invalid_rows and not page.jobs:
+                        errors.append(f"{provider.name} · {cohort['label']}: no usable job records.")
+                        continue
+                    successful = True
+                    by_label[cohort["label"]]["searched"] = True
+                    if page.invalid_rows:
+                        errors.append(f"{provider.name} · {cohort['label']}: some records could not be read.")
+            updates = {}
+            for provider, market, job in round_robin_rows(providers, results, cohorts, merge.jobs):
+                row = job.model_dump(mode="json", by_alias=True, exclude_none=True)
+                if update := merge.add(row, market, provider):
+                    updates[update["id"]] = update
+            for payload in updates.values():
+                writer(payload)
+            await trace_event("search.pass", {
+                "keywords": plan.keywords, "targetPostings": plan.target_postings,
+                "uniqueBefore": before, "uniqueAfter": len(merge.jobs), "progress": progress,
+            })
+
+        count = len(merge.jobs)
+        if count:
             status = "retrieved"
-        elif successful_pages:
-            status = "empty"
         else:
-            status = "failed"
-        message = " ".join(errors) if errors else None
-        await trace_event("search.pass", {
-            "keywords": keywords,
-            "broadened": broaden,
-            "uniqueBefore": len(state.get("jobs", {})),
-            "uniqueAfter": posting_count,
-            "hasMore": has_more,
-            "canBroaden": can_broaden,
-            "progress": progress,
-            "stop": stop,
-        })
+            status = "empty" if successful else "failed"
+        if count < plan.target_postings:
+            stop = f"Retrieved {count} of {plan.target_postings} planned postings. The enabled sources had no further usable pages."
+        else:
+            stop = f"Retrieved {count} distinct postings against a target of {plan.target_postings}."
+        await trace_event("search.completed", {"uniquePostings": count, "targetPostings": plan.target_postings, "stop": stop})
         return {
             "provider_calls": sum(item.get("attempts", 0) for item in progress.values()),
             "provider_progress": progress,
-            "can_broaden": can_broaden,
-            "tried_keywords": tried_keywords,
-            "requested_keywords": None,
             "retrieval_stop": stop,
-            "search_keywords": keywords,
-            "cohorts": active_cohorts,
+            "search_keywords": plan.keywords,
+            "search_plan": plan.model_dump(mode="json"),
+            "cohorts": cohorts,
             "jobs": merge.jobs,
             "questions": [],
-            "outcome": _outcome(status, has_more, message),
-            "analysis": None,
+            "outcome": _outcome(status, message=" ".join([stop, *dict.fromkeys(errors)])),
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
         providers = selected_providers(state)
         if not providers:
             return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
-        if "search_keywords" in state:
-            return await fetch_pages(state, state.get("requested_keywords") or state["search_keywords"], state["cohorts"])
         if model is None:
             return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
 
@@ -261,20 +224,16 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             plan = SearchPlan(keywords=keywords, startDate=start_date, endDate=end_date, targetPostings=target_postings)
             if plan.end_date > today:
                 raise ValueError("The planned end date cannot be in the future.")
-            saved_plan = plan.model_dump(mode="json")
-            await trace_event("search.plan", saved_plan)
+            await trace_event("search.plan", plan.model_dump(mode="json"))
             if request.places:
-                validated = SearchKeywords(keywords=keywords)
-                result = await fetch_pages(state, validated.keywords, _selected_cohorts(request.places))
-                return {**result, "search_plan": saved_plan}
+                return await fetch_to_target(state, plan, _selected_cohorts(request.places))
             terms = SearchTerms(keywords=keywords, country=country_code(country), location=location)
             if request.country is not None and terms.country != request.country:
                 raise ValueError("Search country must match the selected country.")
             if not any(provider.source.supports_country(terms.country) for provider in providers):
                 raise ValueError("The configured source does not support this search country.")
             area = _cohort(terms.country, request.location or terms.location)
-            result = await fetch_pages(state, terms.keywords, [area])
-            return {**result, "search_plan": saved_plan}
+            return await fetch_to_target(state, plan, [area])
 
         choices = {search_jobs.name: search_jobs, request_clarification.name: request_clarification}
         intake = request.model_dump(exclude_none=True, exclude_defaults=True)
@@ -345,8 +304,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             return {"analysis_error": public_errors.ANALYSIS_FAILED}
         try:
             writer = get_stream_writer()
-            if state.get("auto_refine"):
-                writer({"activity": {"phase": "analysing", "message": "Reading the retrieved postings."}})
+            writer({"activity": {"phase": "analysing", "message": "Reading the retrieved postings."}})
             brief, evidence = await analyse_postings(
                 model, state,
                 on_summarizing=lambda: writer({
@@ -358,8 +316,6 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             await trace_event("analysis.error", error)
             return {"analysis_error": public_errors.ANALYSIS_FAILED}
         result = brief.model_dump(mode="json", by_alias=True, exclude_none=True)
-        if state.get("auto_refine") and (stop := state.get("retrieval_stop")):
-            result["marketPerspective"] = " ".join(filter(None, [result.get("marketPerspective"), stop]))
         await trace_event("analysis.result", result)
         incomplete = {job_id for item in evidence for job_id in item["failed_posting_ids"]}
         return {
@@ -369,35 +325,6 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
             "extracted_evidence": evidence,
         }
 
-    def after_analysis(state: RetrievalState) -> Literal["Refine", "__end__"]:
-        return "Refine" if _refinement(state) else END
-
-    async def refine(state: RetrievalState) -> RetrievalState:
-        decision = _refinement(state)
-        if decision is None:
-            return {}
-        keywords, reason = decision
-        get_stream_writer()({"activity": {"phase": "searching", "message": reason}})
-        if keywords:
-            await trace_event("search.broadened", {"keywords": keywords})
-        result = await fetch_pages(
-            {**state, "requested_keywords": keywords}, keywords or state["search_keywords"], state["cohorts"],
-        )
-        if result["outcome"]["status"] not in {"retrieved", "empty"}:
-            stop = "The follow-up search did not return a usable page. The brief uses the previously reviewed postings."
-            brief = {**state["analysis"]}
-            if notes := brief.get("runNotes"):
-                brief["runNotes"] = {**notes, "assumptions": [*notes["assumptions"], stop]}
-            brief["marketPerspective"] = " ".join(filter(None, [brief.get("marketPerspective"), stop]))
-            return {
-                **result, "analysis": brief, "can_broaden": False, "retrieval_stop": stop,
-                "outcome": _outcome("failed", message=stop),
-            }
-        return result
-
-    def after_refinement(state: RetrievalState) -> Literal["Analyse", "__end__"]:
-        return END if state.get("analysis") is not None else "Analyse"
-
     def next_action(state: RetrievalState) -> Literal["Search", "Analyse"]:
         return "Analyse" if state.get("action") == "analyse" else "Search"
 
@@ -406,12 +333,10 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
         .add_node("Search", search)
         .add_node("Ask", ask)
         .add_node("Analyse", analyse)
-        .add_node("Refine", refine)
         .add_conditional_edges(START, next_action)
         .add_conditional_edges("Search", after_search)
         .add_edge("Ask", "Search")
-        .add_conditional_edges("Analyse", after_analysis)
-        .add_conditional_edges("Refine", after_refinement)
+        .add_edge("Analyse", END)
         .compile(checkpointer=InMemorySaver())
     )
 
@@ -419,7 +344,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
 class RetrievalService:
     def __init__(self, model: BaseChatModel | None, source: JobSource | None, trace_store: TraceStore | None = None, *,
                  additional_sources: list[SearchProvider] | None = None):
-        providers = ([SearchProvider("SerpApi", source, SERPAPI_CALL_BUDGET)] if source else [])
+        providers = ([SearchProvider("SerpApi", source)] if source else [])
         self._providers = [*providers, *(additional_sources or [])]
         self._graph = _build_graph(model, self._providers)
         self._trace_store = trace_store
@@ -430,7 +355,7 @@ class RetrievalService:
 
     async def stream(
         self, request: RetrievalRequest, raw_request: dict | None = None, *,
-        new_thread_id: str | None = None, auto_refine: bool = False,
+        new_thread_id: str | None = None,
     ) -> AsyncGenerator[tuple[str, dict], None]:
         thread_id = (
             new_thread_id or str(uuid4())
@@ -439,13 +364,13 @@ class RetrievalService:
         )
         trace = self._trace_store.run(thread_id, request, raw_request=raw_request) if self._trace_store else nullcontext()
         async with trace:
-            async with aclosing(self._stream(request, thread_id, auto_refine=auto_refine)) as events:
+            async with aclosing(self._stream(request, thread_id)) as events:
                 async for name, payload in events:
                     await trace_event("sse.event", {"event": name, "data": payload})
                     yield name, payload
 
     async def _stream(
-        self, request: RetrievalRequest, thread_id: str, *, auto_refine: bool = False,
+        self, request: RetrievalRequest, thread_id: str,
     ) -> AsyncGenerator[tuple[str, dict], None]:
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         locked_threads = {thread_id}
@@ -472,28 +397,10 @@ class RetrievalService:
                         yield "end", _outcome("failed", message="Complete the requested clarification fields.")
                         return
                     graph_input = Command(resume=answer)
-                elif isinstance(request, LoadMore) and state.get("outcome", {}).get("hasMore"):
-                    graph_input = {"action": "search", "auto_refine": False}
                 elif isinstance(request, AnalyseRetrieval) and (
                     state.get("jobs") or state.get("outcome", {}).get("status") == "empty"
                 ) and not snapshot.interrupts:
-                    graph_input = {"action": "analyse", "auto_refine": auto_refine}
-                    if auto_refine:
-                        # Each follow-up consumes a configured provider request or a
-                        # one-shot feed query. Allow both graph nodes per pass.
-                        passes = sum(
-                            provider.request_budget if provider.request_budget is not None else MAX_SEARCH_BROADENINGS + 1
-                            for provider in self._providers
-                        )
-                        config["recursion_limit"] = max(DEFAULT_RECURSION_LIMIT, 2 * passes + 1)
-                elif isinstance(request, RerunRetrieval) and state.get("can_broaden"):
-                    suggestion = (state.get("analysis") or {}).get("broaderKeywords", "")
-                    tried = {" ".join(term.casefold().split()) for term in state.get("tried_keywords", [])}
-                    if not suggestion.strip() or " ".join(suggestion.casefold().split()) in tried:
-                        yield "end", _outcome("failed", message="No new broader query is available.")
-                        return
-                    await trace_event("search.broadened", {"keywords": suggestion})
-                    graph_input = {"action": "search", "requested_keywords": suggestion, "auto_refine": False}
+                    graph_input = {"action": "analyse"}
                 else:
                     yield "end", _outcome("failed", message="This action is unavailable for the current search.")
                     return
@@ -522,17 +429,13 @@ class RetrievalService:
             if questions:
                 yield "questions", questions
             elif isinstance(request, AnalyseRetrieval):
-                outcome = values.get("outcome", {})
-                has_more = outcome.get("hasMore", False)
                 if brief := values.get("analysis"):
                     yield "analysis", brief
-                    stop = outcome.get("message") if outcome.get("status") == "failed" else None
-                    yield "end", {**_outcome("analysed", has_more, stop), "canBroaden": values.get("can_broaden", False)}
+                    yield "end", _outcome("analysed")
                 else:
                     yield "end", _outcome(
                         "analysis_failed",
-                        has_more,
-                        values.get("analysis_error") or "The analysis stopped before completing.",
+                        message=values.get("analysis_error") or "The analysis stopped before completing.",
                     )
             else:
                 if values.get("search_keywords"):
@@ -544,6 +447,6 @@ class RetrievalService:
                         ],
                     }
                 outcome = values.get("outcome") or _outcome("failed", message=public_errors.SEARCH_FAILED)
-                yield "end", {**outcome, "canBroaden": values.get("can_broaden", False)}
+                yield "end", outcome
         finally:
             self._running.difference_update(locked_threads)

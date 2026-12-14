@@ -15,13 +15,9 @@ def _positive_env(name: str, default: int) -> int:
     return value
 
 
-SERPAPI_CALL_BUDGET = _positive_env("SERPAPI_CALL_BUDGET", 5)
-JOOBLE_CALL_BUDGET = _positive_env("JOOBLE_CALL_BUDGET", 5)
-APIFY_CALL_BUDGET = _positive_env("APIFY_CALL_BUDGET", 5)
 JOOBLE_PROVIDER_DAILY_QUOTA = 100  # Account limit confirmed by Jooble.
 SERPAPI_PROVIDER_PAGE_SIZE = 10  # Google Jobs API does not accept a page-size override.
 ANALYSIS_BATCH_SIZE = _positive_env("SCOUT_ANALYSIS_BATCH_SIZE", 200)
-MAX_SEARCH_BROADENINGS = 2  # Assignment limit.
 MIN_CLARIFICATION_QUESTIONS = 1
 MAX_CLARIFICATION_QUESTIONS = 3
 MIN_COMPARABLE_PAY_POSTINGS = 2

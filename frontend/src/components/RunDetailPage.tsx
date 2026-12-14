@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import RunDetail, { type RunDetailData, type RunPosting } from './RunDetail';
-import { answerRun, getRun, loadMoreRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
+import { answerRun, getRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
 
 function pathRunId() {
   if (typeof window === 'undefined') return '';
@@ -72,7 +72,6 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
   const runId = suppliedRunId || pathRunId();
   const [run, setRun] = useState<RunDetailData | null>(null);
   const [loadingError, setLoadingError] = useState('');
-  const [moreBusy, setMoreBusy] = useState(false);
   const [replaying, setReplaying] = useState(true);
   const lastEventId = useRef('');
   const eventSource = useRef<EventSource | null>(null);
@@ -144,8 +143,8 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
         update((current) => ({ ...current, questions: Array.isArray(payload) ? { questions: payload } : payload }));
       });
       listen('end', (data) => {
-        const end = data as { status: string; hasMore: boolean; message?: string };
-        update((current) => ({ ...current, hasMore: end.hasMore, error: end.status === 'analysis_failed'
+        const end = data as { status: string; message?: string };
+        update((current) => ({ ...current, error: end.status === 'analysis_failed'
           ? 'The analysis could not be completed. Try again.'
           : ['failed', 'unavailable'].includes(end.status)
             ? 'The job search could not be completed. Try again.'
@@ -184,21 +183,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     }
   }
 
-  async function loadMore() {
-    if (!runId || moreBusy) return;
-    setMoreBusy(true);
-    setRun((current) => current ? { ...current, error: undefined } : current);
-    try {
-      await loadMoreRun(runId);
-      setReplaying(false);
-      setRun((current) => current ? { ...current, hasMore: false, analysis: null, status: 'planning' } : current);
-      connectRef.current(lastEventId.current || undefined);
-    } catch (error) {
-      setRun((current) => current ? { ...current, error: error instanceof Error ? error.message : 'More postings could not be loaded. Try again.' } : current);
-    } finally { setMoreBusy(false); }
-  }
-
   if (loadingError) return <StreamErrorPage message={loadingError} />;
   if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
-  return <RunDetail run={run} onAnswer={submitAnswer} onMore={loadMore} moreBusy={moreBusy} replaying={replaying} />;
+  return <RunDetail run={run} onAnswer={submitAnswer} replaying={replaying} />;
 }

@@ -37,8 +37,6 @@ export type RunDetailData = {
   analysis?: MarketAnalysis | null;
   questions?: Clarification;
   error?: string;
-  hasMore?: boolean;
-  broaderKeywords?: string;
 };
 
 function initials(name: string) {
@@ -516,7 +514,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
   </section>;
 }
 
-export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; onMore?: () => void; moreBusy?: boolean; replaying?: boolean }) {
+export default function RunDetail({ run, onAnswer, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; replaying?: boolean }) {
   const [selected, setSelected] = useState<{ id: string; quote?: string; findingId?: string } | null>(null);
   const [hideCitations, setHideCitations] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
@@ -690,7 +688,6 @@ export default function RunDetail({ run, onAnswer, onMore, moreBusy = false, rep
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
       {run.skills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">{run.skills.map((skill) => <SkillBadge key={skill.key} skill={skill} />)}</ul>}
-      {run.status === 'completed' && run.hasMore && onMore && <button className="broaden-action" type="button" disabled={moreBusy} onClick={onMore}>{moreBusy ? 'Looking for more…' : 'Load more postings'}</button>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}
     <PostingDialog postings={sourcePicker?.postings ?? run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id, quote: sourcePicker?.evidence?.find((item) => item.jobId === id)?.quote, findingId: sourcePicker?.target }); }} />

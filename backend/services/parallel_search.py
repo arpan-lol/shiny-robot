@@ -16,8 +16,6 @@ from backend.types.retrieval import Cohort, Job, SourceProgress
 class SearchProvider:
     name: str
     source: JobSource
-    request_budget: int | None = None
-    budget_group: str | None = None
 
 
 @dataclass
@@ -27,21 +25,16 @@ class ProviderPass:
     errors: list[str]
 
 
-def eligible(provider: SearchProvider, cohorts: list[Cohort], progress: SourceProgress, *, broaden: bool = False) -> list[Cohort]:
+def eligible(provider: SearchProvider, cohorts: list[Cohort], progress: SourceProgress) -> list[Cohort]:
     if progress.get("unavailable"):
         return []
     areas = progress.get("areas", {})
     candidates = [
         cohort for cohort in cohorts
         if provider.source.supports_country(cohort["country"])
-        and (broaden or areas.get(cohort["label"], {}).get("has_more", True))
+        and areas.get(cohort["label"], {}).get("has_more", True)
     ]
-    # Areas with fewer previous requests get first access to the shared slots.
-    candidates.sort(key=lambda area: areas.get(area["label"], {}).get("attempts", 0))
-    if provider.request_budget is None:
-        return candidates
-    remaining = provider.request_budget - progress.get("attempts", 0)
-    return candidates[:max(0, remaining)]
+    return candidates
 
 
 async def fetch_provider(
@@ -49,14 +42,9 @@ async def fetch_provider(
     keywords: str,
     candidates: list[Cohort],
     progress: SourceProgress,
-    *,
-    broaden: bool = False,
 ) -> ProviderPass:
     started = perf_counter()
     areas = {name: value.copy() for name, value in progress.get("areas", {}).items()}
-    if broaden:
-        for value in areas.values():
-            value.update(cursor=None, has_more=True)
     next_progress = {**progress, "areas": areas}
     jobs = []
     errors = []
@@ -71,7 +59,14 @@ async def fetch_provider(
 
     def accept(cohort: Cohort, page: JobPage) -> None:
         area = areas[cohort["label"]]
-        area.update(cursor=page.next_cursor, has_more=page.next_cursor is not None)
+        cursor = page.next_cursor
+        seen = area.get("seen_cursors", [])
+        if cursor is not None and cursor in seen:
+            errors.append(f"{provider.name} · {cohort['label']}: pagination repeated a cursor.")
+            cursor = None
+        if cursor is not None:
+            area["seen_cursors"] = [*seen, cursor]
+        area.update(cursor=cursor, has_more=cursor is not None)
         jobs.append((cohort, page))
 
     async def fail(cohort: Cohort, error: Exception) -> None:
@@ -119,52 +114,15 @@ async def fetch_provider(
     return ProviderPass(jobs, next_progress, errors)
 
 
-def plan_requests(
-    providers: list[SearchProvider], cohorts: list[Cohort],
-    progress: dict[str, SourceProgress], *, broaden: bool = False,
-) -> dict[str, list[Cohort]]:
-    candidates = {
-        provider.name: eligible(provider, cohorts, progress.get(provider.name, {}), broaden=broaden)
-        for provider in providers
-    }
-    result = {}
-    groups: dict[str, list[SearchProvider]] = {}
-    for provider in providers:
-        if provider.budget_group:
-            groups.setdefault(provider.budget_group, []).append(provider)
-        else:
-            result[provider.name] = candidates[provider.name]
-    for group in groups.values():
-        attempts = {item.name: progress.get(item.name, {}).get("attempts", 0) for item in group}
-        market_attempts = {
-            area["label"]: sum(
-                progress.get(item.name, {}).get("areas", {}).get(area["label"], {}).get("attempts", 0)
-                for item in group
-            )
-            for area in cohorts
-        }
-        remaining = (group[0].request_budget or 0) - sum(attempts.values())
-        options = [(item.name, area) for item in group for area in candidates[item.name]]
-        while options and remaining > 0:
-            choice = min(options, key=lambda item: (market_attempts[item[1]["label"]], attempts[item[0]]))
-            name, area = choice
-            result.setdefault(name, []).append(area)
-            market_attempts[area["label"]] += 1
-            attempts[name] += 1
-            remaining -= 1
-            options.remove(choice)
-    return result
-
-
 async def fetch_parallel(
     providers: list[SearchProvider], keywords: str, cohorts: list[Cohort],
-    progress: dict[str, SourceProgress], *, broaden: bool = False,
+    progress: dict[str, SourceProgress],
 ) -> list[ProviderPass]:
-    plan = plan_requests(providers, cohorts, progress, broaden=broaden)
-    return await asyncio.gather(*(
-        fetch_provider(provider, keywords, plan.get(provider.name, []), progress.get(provider.name, {}), broaden=broaden)
-        for provider in providers
-    ))
+    async def fetch(provider: SearchProvider) -> ProviderPass:
+        source_progress = progress.get(provider.name, {})
+        return await fetch_provider(provider, keywords, eligible(provider, cohorts, source_progress), source_progress)
+
+    return await asyncio.gather(*(fetch(provider) for provider in providers))
 
 
 def round_robin_rows(
@@ -192,6 +150,5 @@ def round_robin_rows(
 
 def has_search_capacity(
     providers: list[SearchProvider], cohorts: list[Cohort], progress: dict[str, SourceProgress],
-    *, broaden: bool = False,
 ) -> bool:
-    return any(plan_requests(providers, cohorts, progress, broaden=broaden).values())
+    return any(eligible(provider, cohorts, progress.get(provider.name, {})) for provider in providers)
