@@ -324,6 +324,7 @@ class AnalysisBrief(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     posting_count: int = Field(alias="postingCount")
+    excluded_posting_ids: list[str] = Field(default_factory=list, alias="excludedPostingIds", exclude_if=lambda value: not value)
     requested_currency: str | None = Field(default=None, alias="requestedCurrency")
     reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank

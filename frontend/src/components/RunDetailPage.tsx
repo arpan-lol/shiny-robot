@@ -135,7 +135,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
       });
       listen('skills', (data) => update((current) => {
         const incoming = (data as { skills: RunDetailData['skills'] }).skills;
-        return { ...current, skills: mergeSkills(current.skills, incoming) };
+        return { ...current, skills: mergeSkills([], incoming) };
       }));
       listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'], skills: mergeSkills(current.skills, analysisSkills(data)) })));
       listen('questions', (data) => {

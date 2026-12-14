@@ -78,11 +78,67 @@ class ModelStub:
         )
         yield AIMessageChunk(content="", tool_call_chunks=[{
             "id": "extract", "name": "record_evidence",
-            "args": json.dumps({**dict.fromkeys(keys, []), "skills": [skill], "outlook": None}), "index": 0,
+            "args": json.dumps({
+                "excluded_postings": [], **dict.fromkeys(keys, []), "skills": [skill], "outlook": None,
+            }), "index": 0,
         }])
 
 
 class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_model_exclusion_keeps_raw_posting_out_of_report(self):
+        class MixedSource(SavedPages):
+            async def page(self, keywords, cohort):
+                return JobPage([
+                    Job(id="junior", title="Data Analyst Apprentice", description="SQL required."),
+                    Job(id="senior", title="Senior Data Analyst", description="Python required."),
+                ], 0, None)
+
+        class ScreeningModel(ModelStub):
+            async def astream(self, messages):
+                self.assertions = json.loads(messages[-1][1])
+                yield AIMessageChunk(content="", tool_call_chunks=[{
+                    "id": "extract", "name": "record_evidence", "index": 0,
+                    "args": json.dumps({
+                        "excluded_postings": [{"jobId": "j1", "reason": "Senior role."}],
+                        "skills": [
+                            {"label": "SQL", "evidence": [
+                                {"jobId": "j0", "sourceSkill": "SQL", "quote": "SQL required."},
+                            ]},
+                            {"label": "Python", "evidence": [
+                                {"jobId": "j1", "sourceSkill": "Python", "quote": "Python required."},
+                            ]},
+                        ],
+                        "pay": [{
+                            "jobId": "j1", "quote": "INR 1000000 per year", "currency": "INR",
+                            "period": "year", "minimum": 1000000, "maximum": 1000000, "kind": "fixed",
+                            "hours_per_week": None, "days_per_week": None,
+                        }],
+                        "experience_requirements": [{
+                            "jobId": "j1", "quote": "5 years experience", "level": "Senior", "minimum_years": 5,
+                            "maximum_years": None, "scope": "overall", "demand": "required",
+                        }],
+                        "pay_disclosures": [], "work_arrangements": [], "required_qualifications": [],
+                        "preferred_qualifications": [], "outlook": None,
+                    }),
+                }])
+
+        model = ScreeningModel()
+        service = RetrievalService(model, None, additional_sources=[SearchProvider("test", MixedSource({}))])
+        intake = StartRetrieval(role="Data Analyst", seniority="entry, apprentice", country="in", targetPostings=2)
+        search = [item async for item in service.stream(intake)]
+        self.assertEqual([payload["id"] for event, payload in search if event == "job"], ["junior", "senior"])
+        thread_id = dict(search)["run"]["threadId"]
+        events = [item async for item in service.stream(AnalyseRetrieval(threadId=UUID(thread_id), analyse=True))]
+        report = dict(events)["analysis"]
+        self.assertEqual(model.assertions["constraints"]["seniority"], "entry, apprentice")
+        self.assertEqual(report["excludedPostingIds"], ["senior"])
+        self.assertEqual(report["postingCount"], 1)
+        self.assertEqual(report["observedDemand"]["postingCount"], 1)
+        self.assertEqual(report["salary"]["annualObservations"], [])
+        self.assertEqual(report["reportDimensions"]["experienceDistribution"]["postingCount"], 0)
+        self.assertEqual([skill["label"] for skill in report["skills"]], ["SQL"])
+        self.assertEqual([payload["label"] for event, payload in events if event == "skill"], ["SQL"])
+
     async def test_fast_page_streams_while_another_provider_is_waiting(self):
         release_slow_source = asyncio.Event()
 

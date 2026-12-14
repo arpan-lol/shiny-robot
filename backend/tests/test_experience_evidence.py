@@ -3,13 +3,42 @@ from unittest import TestCase
 from backend.services.analysis_service import (
     ExperienceObservation,
     Extraction,
+    ExtractionArguments,
+    _findings,
     _overall_experience,
+    _salary,
+    _verify_extraction,
     public_analysis,
 )
 from backend.services.experience_evidence import recover_requirements, supports_years
 
 
 class ExperienceEvidenceTests(TestCase):
+    def test_unmatched_quotes_keep_posting_linked_evidence(self):
+        job = {"id": "posting-1", "description": "SQL expected. Pay: INR 600,000 per year. 1-2 years experience."}
+        raw = ExtractionArguments.model_validate({
+            "excluded_postings": [],
+            "skills": [{"label": "SQL", "evidence": [
+                {"jobId": "j0", "quote": "SQL is expected.", "sourceSkill": "SQL"},
+            ]}],
+            "pay": [{
+                "jobId": "j0", "quote": "Salary INR 600,000 annually.", "currency": "INR",
+                "period": "year", "minimum": 600000, "maximum": 600000, "kind": "fixed",
+                "hours_per_week": None, "days_per_week": None,
+            }],
+            "experience_requirements": [{
+                "jobId": "j0", "quote": "1–2 years of experience.", "level": None, "minimum_years": 1,
+                "maximum_years": 2, "scope": "overall", "demand": "required",
+            }],
+            "pay_disclosures": [], "work_arrangements": [], "required_qualifications": [],
+            "preferred_qualifications": [], "outlook": None,
+        })
+        extracted = _verify_extraction(raw, {"j0": job})
+        jobs = {job["id"]: job}
+        self.assertEqual(_findings(extracted.skills, jobs, skills=True)[0].posting_count, 1)
+        self.assertEqual(len(_salary(extracted.pay, extracted.pay_disclosures, jobs).annual_observations), 1)
+        self.assertIn(job["id"], _overall_experience([extracted], jobs))
+
     def test_numeric_bounds_must_match_the_entire_source_span(self):
         source = "8–12 years of professional experience"
 

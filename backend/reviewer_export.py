@@ -25,6 +25,9 @@ def main() -> None:
     if event is None:
         parser.error("This run has no saved market brief.")
     jobs = store.jobs_through(args.run_id, event.id)
+    for job_id in event.payload.get("excludedPostingIds", []):
+        if jobs.pop(job_id, None) is None:
+            parser.error("The saved posting snapshot does not contain an excluded posting.")
     if len(jobs) != event.payload.get("postingCount"):
         parser.error("The saved posting snapshot does not match the analysis.")
     role, _, _ = run["title"].rpartition(" in ")

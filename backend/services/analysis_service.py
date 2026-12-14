@@ -34,7 +34,7 @@ from backend.config import (
 )
 from backend.services.model_service import azure_response_headers, without_transport_retries
 from backend.services.employer_feeds import country_name
-from backend.services.experience_evidence import recover_requirements, supports_years
+from backend.services.experience_evidence import recover_requirements
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.trace_service import trace_event
@@ -127,6 +127,7 @@ class Extraction(BaseModel):
     outlook: HiringOutlook | None = None
     batch_has_postings: bool = True
     failed_posting_ids: list[str] = Field(default_factory=list)
+    excluded_postings: dict[str, str] = Field(default_factory=dict)
 
 
 class EvidenceArguments(BaseModel):
@@ -154,8 +155,6 @@ class WorkArrangementArguments(BaseModel):
 
 
 class ExperienceArguments(EvidenceArguments):
-    model_config = ConfigDict(strict=True)
-
     level: str | None
     minimum_years: float
     maximum_years: float | None
@@ -183,7 +182,13 @@ class HiringOutlookArguments(BaseModel):
     outlook: OutlookArguments
 
 
+class ExcludedPostingArguments(BaseModel):
+    jobId: str
+    reason: str
+
+
 class ExtractionArguments(BaseModel):
+    excluded_postings: list[ExcludedPostingArguments]
     skills: list[SkillArguments]
     pay: list[PayArguments]
     pay_disclosures: list[EvidenceArguments]
@@ -196,6 +201,7 @@ class ExtractionArguments(BaseModel):
 
 @tool(args_schema=ExtractionArguments)
 def record_evidence(
+    excluded_postings: list[ExcludedPostingArguments],
     skills: list[SkillArguments],
     pay: list[PayArguments],
     pay_disclosures: list[EvidenceArguments],
@@ -220,18 +226,6 @@ def _matches_source(evidence: JobEvidence, jobs: dict[str, dict]) -> bool:
     ))
 
 
-def _verified_experience(item: ExperienceObservation, jobs: dict[str, dict]) -> bool:
-    job = jobs.get(item.job_id)
-    return bool(job and any(
-        supports_years(
-            source, item.quote, item.minimum_years, item.maximum_years,
-            required_overall=item.scope == "overall" and item.demand == "required",
-        )
-        for field in ("title", "description")
-        if item.quote in (source := job.get(field) or "")
-    ))
-
-
 def _valid_pay(observation: PayObservation, jobs: dict[str, dict]) -> bool:
     lower, upper = observation.minimum, observation.maximum
     bounds_ok = (
@@ -243,7 +237,7 @@ def _valid_pay(observation: PayObservation, jobs: dict[str, dict]) -> bool:
         ))
     )
     return (
-        _matches_source(observation, jobs)
+        observation.job_id in jobs
         and not jobs[observation.job_id].get("salaryPredicted")
         and bounds_ok
         and re.fullmatch(r"[A-Za-z]{3}", observation.currency) is not None
@@ -411,7 +405,7 @@ def _findings(findings: list[Finding], jobs: dict[str, dict], *, skills: bool = 
         key = " ".join(label.casefold().split())
         labels.setdefault(key, label)
         for evidence in finding.evidence:
-            if not _supports_finding(label, evidence, jobs, skill=skills):
+            if evidence.job_id not in jobs:
                 continue
             matches = _matches_source(evidence, jobs)
             previous = evidence_by_label[key].setdefault(evidence.job_id, evidence)
@@ -419,7 +413,10 @@ def _findings(findings: list[Finding], jobs: dict[str, dict], *, skills: bool = 
                 evidence_by_label[key][evidence.job_id] = evidence
     result = []
     for key, evidence in evidence_by_label.items():
-        verified_ids = [job_id for job_id, item in evidence.items() if _matches_source(item, jobs)]
+        verified_ids = [
+            job_id for job_id, item in evidence.items()
+            if _matches_source(item, jobs) and _supports_finding(labels[key], item, jobs, skill=skills)
+        ]
         result.append(ReportFinding(
             label=labels[key],
             evidence=list(evidence.values()),
@@ -436,7 +433,7 @@ def _overall_experience(
     ambiguous_postings = set()
     for batch in extractions:
         for item in batch.experience_requirements:
-            if item.scope != "overall" or not _verified_experience(item, reviewed):
+            if item.scope != "overall" or item.job_id not in reviewed:
                 continue
             if item.demand == "ambiguous":
                 ambiguous_postings.add(item.job_id)
@@ -524,7 +521,7 @@ def _salary(
     observations = []
     disclosed = {
         item.job_id: item for item in disclosures
-        if _matches_source(item, jobs) and not jobs[item.job_id].get("salaryPredicted")
+        if item.job_id in jobs and not jobs[item.job_id].get("salaryPredicted")
     }
     for observation in pay:
         if _valid_pay(observation, jobs):
@@ -732,7 +729,13 @@ def _verified_outlook(args: OutlookArguments | None, jobs: dict[str, dict]) -> H
     return HiringOutlook(label=args.label, reason=reason, evidence=list(evidence.values()))
 
 
-def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Extraction:
+def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict], *, partial_description: bool = False) -> Extraction:
+    excluded = {
+        item.jobId: item.reason for item in args.excluded_postings
+        if not partial_description and item.jobId in batch
+    }
+    excluded_postings = {batch[ref]["id"]: reason for ref, reason in excluded.items()}
+    batch = {ref: job for ref, job in batch.items() if ref not in excluded}
     skills = _verify_findings(args.skills, batch)
     pay = []
     disclosures = []
@@ -742,14 +745,14 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
             observation = ExperienceObservation.model_validate(candidate.model_dump())
         except ValidationError:
             continue
-        if _verified_experience(observation, batch) and _resolve_citation(observation, batch):
+        if _resolve_citation(observation, batch):
             experience.append(observation)
     for candidate in args.pay_disclosures:
         try:
             citation = JobEvidence.model_validate(candidate.model_dump())
         except ValidationError:
             continue
-        if _matches_source(citation, batch) and _resolve_citation(citation, batch):
+        if _resolve_citation(citation, batch):
             disclosures.append(citation)
     for candidate in args.pay:
         try:
@@ -769,6 +772,7 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
         experience_requirements=experience,
         outlook=_verified_outlook(args.outlook, batch),
         batch_has_postings=bool(batch),
+        excluded_postings=excluded_postings,
     )
 
 
@@ -788,9 +792,12 @@ def _split_description(description: str) -> tuple[str, str] | None:
     return description[:midpoint], description[midpoint:]
 
 
-async def _stream_extraction(bound, messages, on_item: Callable[[object], None]):
+async def _stream_extraction(bound, messages, on_item: Callable[[object, set[str]], None]):
     items = ijson.sendable_list()
     parser = ijson.items_coro(items, "skills.item")
+    exclusions = ijson.sendable_list()
+    exclusions_parser = ijson.items_coro(exclusions, "excluded_postings")
+    excluded_refs = None
     decision = None
     parsing = True
     try:
@@ -802,14 +809,24 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object], None])
                 if fragment := call.get("args"):
                     try:
                         parser.send(fragment.encode("utf-8"))
+                        if excluded_refs is None:
+                            exclusions_parser.send(fragment.encode("utf-8"))
                     except ijson.JSONError:
                         parsing = False
-                    for item in items:
-                        on_item(item)
-                    items.clear()
+                    if exclusions and excluded_refs is None:
+                        excluded_refs = {
+                            entry["jobId"] for entry in exclusions[0]
+                            if isinstance(entry, dict) and isinstance(entry.get("jobId"), str)
+                        }
+                    if excluded_refs is not None:
+                        for item in items:
+                            on_item(item, excluded_refs)
+                        items.clear()
     finally:
         with suppress(ijson.JSONError):
             parser.close()
+        with suppress(ijson.JSONError):
+            exclusions_parser.close()
     if decision is None:
         raise AnalysisError("The extraction stream ended without a response.")
     await trace_event("azure.stream.completed", {
@@ -838,13 +855,14 @@ async def _extract(
     messages = [("system", EXTRACTION_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     await trace_event("analysis.input", payload)
 
-    def publish_item(item: object) -> None:
+    def publish_item(item: object, excluded_refs: set[str]) -> None:
         try:
             finding = SkillArguments.model_validate(item)
         except ValidationError:
             return
         if on_skills is not None:
-            on_skills(_verify_findings([finding], batch))
+            eligible = batch if partial_description else {ref: job for ref, job in batch.items() if ref not in excluded_refs}
+            on_skills(_verify_findings([finding], eligible))
 
     bound = model.bind_tools(
         [record_evidence], tool_choice="required", strict=True, parallel_tool_calls=False,
@@ -899,7 +917,7 @@ async def _extract(
                     args = ExtractionArguments.model_validate_json(arguments["args"])
                 else:
                     args = ExtractionArguments.model_validate(call["args"])
-                result = _verify_extraction(args, batch)
+                result = _verify_extraction(args, batch, partial_description=partial_description)
                 result.search_keywords = context["keywords"]
                 if not payload["batch_covers_sample"]:
                     result.outlook = None
@@ -1737,7 +1755,7 @@ async def analyse_postings(
             citations = skill_postings[key]
             last_added = None
             for evidence in finding.evidence:
-                if not _supports_finding(label, evidence, jobs, skill=True):
+                if evidence.job_id not in jobs:
                     continue
                 if evidence.job_id in citations:
                     continue
@@ -1754,6 +1772,7 @@ async def analyse_postings(
     on_skills = publish_skills if on_skill_event is not None else None
     context = {
         "keywords": state["search_keywords"],
+        "role": state.get("request", {}).get("role") or state["search_keywords"],
         "markets": [cohort["label"] for cohort in state["cohorts"] if cohort.get("searched", True)],
         "retrieved_posting_count": len(jobs),
         "previous_evidence": {
@@ -1763,7 +1782,7 @@ async def analyse_postings(
         },
         "constraints": {
             key: state["request"][key]
-            for key in ("seniority", "workArrangement")
+            for key in ("seniority", "workArrangement", "request")
             if key in state.get("request", {})
         },
     }
@@ -1791,6 +1810,7 @@ async def analyse_postings(
         results = await _extract_available(model, batch, batch_context, on_skills=on_skills, batch_size=batch_size)
         new_extractions.extend(results)
         unavailable = {job_id for result in results for job_id in result.failed_posting_ids}
+        unavailable.update(job_id for result in results for job_id in result.excluded_postings)
         reviewed_postings += sum(job["id"] not in unavailable for job in batch)
     extractions = [*previous, *new_extractions]
     newly_failed = {job_id for result in new_extractions for job_id in result.failed_posting_ids}
@@ -1798,6 +1818,9 @@ async def analyse_postings(
     for result in previous:
         result.failed_posting_ids = [job_id for job_id in result.failed_posting_ids if job_id not in recovered]
 
+    excluded = {job_id for item in extractions for job_id in item.excluded_postings if job_id in jobs}
+    retrieved_count = len(jobs)
+    jobs = {job_id: job for job_id, job in jobs.items() if job_id not in excluded}
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, skills=True)
@@ -1807,7 +1830,7 @@ async def analyse_postings(
              "jobId": finding.evidence[0].job_id, "postingCount": len(finding.evidence)}
             for finding in skills
         ]})
-    failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids}
+    failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids if job_id in jobs}
     salary = _salary(
         [item for result in extractions for item in result.pay],
         [item for result in extractions for item in result.pay_disclosures],
@@ -1818,7 +1841,11 @@ async def analyse_postings(
     role = state.get("request", {}).get("role") or state["search_keywords"]
     outlook = posting_batches[0].outlook if len(posting_batches) == 1 else None
     outlook_failed = bool(failed_posting_ids and outlook is None)
-    notes = _run_notes(state)
+    notes = _run_notes({**state, "jobs": jobs})
+    if excluded:
+        notes.assumptions.append(
+            f"Excluded {_postings(len(excluded))} from {retrieved_count} retrieved ads because their role or seniority differed."
+        )
     if failed_posting_ids:
         notes.assumptions.append(
             f"Analysis could not read all the text for {_postings(len(failed_posting_ids))}. Findings use the material that could be read."
@@ -1844,6 +1871,7 @@ async def analyse_postings(
         )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
+        excludedPostingIds=sorted(excluded),
         requestedCurrency=state.get("request", {}).get("currency"),
         reviewedPostingCount=len(jobs) - len(failed_posting_ids),
         brief=_summary(role, notes, reviewed_count=len(jobs) - len(failed_posting_ids)),
@@ -1864,11 +1892,16 @@ async def analyse_postings(
     )
     brief.consultant_brief = _consultant_brief(brief, role, notes)
     brief.market_perspective = _market_perspective(brief, role)
-    if (plan := notes.search_plan) and len(jobs) < plan.target_postings:
+    if excluded:
         brief.market_perspective = (
-            f"Partial brief based on {len(jobs)} of {plan.target_postings} planned postings. "
+            f"{len(jobs)} of {retrieved_count} retrieved postings matched the hiring request. "
             + brief.market_perspective
         )
+    if (plan := notes.search_plan) and retrieved_count < plan.target_postings:
+        brief.market_perspective = (
+            f"Retrieved {retrieved_count} of {plan.target_postings} planned postings. "
+            if excluded else f"Partial brief based on {len(jobs)} of {plan.target_postings} planned postings. "
+        ) + brief.market_perspective
     brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
     brief.markdown = _markdown(brief, jobs)
     return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]
