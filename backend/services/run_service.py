@@ -123,6 +123,14 @@ class RunStore:
             """, (run_id, last_id)).fetchall()
         return [StoredEvent(**row) for row in rows]
 
+    def latest_analysis(self, run_id: UUID) -> StoredEvent | None:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT id, event, payload FROM scout_run_events
+                WHERE run_id = %s AND event = 'analysis' ORDER BY id DESC LIMIT 1
+            """, (run_id,)).fetchone()
+        return StoredEvent(**row) if row else None
+
     def jobs_through(self, run_id: UUID, event_id: int) -> dict[str, dict]:
         with self._connect() as db:
             rows = db.execute("""

@@ -1421,9 +1421,11 @@ def _experience_markdown(distribution: ExperienceDistribution) -> list[str]:
     return lines
 
 
-def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
+def _markdown(brief: AnalysisBrief, jobs: dict[str, dict], *, reviewer: bool = False) -> str:
     def source(evidence: JobEvidence) -> str:
-        job = jobs[evidence.job_id]
+        job = jobs.get(evidence.job_id)
+        if job is None:
+            return f"- Posting {_markdown_text(evidence.job_id)}"
         title = _markdown_text(job["title"])
         company = job.get("company")
         if company:
@@ -1436,18 +1438,21 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
         return f"- {title}\n\n" + "\n".join(f"  > {_markdown_text(line)}" for line in evidence.quote.splitlines())
 
     sections = ["# Talent Market Brief", "## Summary", _markdown_text(brief.brief)]
-    if brief.market_perspective:
+    if brief.market_perspective and not reviewer:
         sections.append(_markdown_text(brief.market_perspective))
-    if brief.consultant_brief:
+    if brief.consultant_brief and not reviewer:
         sections.extend(_consultant_markdown(brief.consultant_brief))
     sections.append("## Insights")
     sections.append("### Skills")
     if not brief.skills:
         sections.append("Insufficient posting evidence.")
     for finding in brief.skills:
+        support = f"Supported by {_postings(len(finding.evidence))}."
+        if reviewer:
+            support += f" Confidence: {finding.confidence}."
         sections.extend((
             f"#### {_markdown_text(finding.label)}",
-            f"Supported by {_postings(len(finding.evidence))}.",
+            support,
             *(source(evidence) for evidence in finding.evidence),
         ))
     sections.append("### Advertised pay")
@@ -1473,12 +1478,18 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
             sections.append(_distribution_text("Lower bound", group.lower_bound_distribution))
             sections.append(_distribution_text("Upper bound", group.upper_bound_distribution))
         sections.extend(source(evidence) for evidence in group.evidence)
-    if brief.report_dimensions and brief.report_dimensions.experience_distribution:
+    if brief.report_dimensions and brief.report_dimensions.experience_distribution and not reviewer:
         sections.extend(_experience_markdown(brief.report_dimensions.experience_distribution))
     if demand := brief.observed_demand:
         count = demand.employer_count
         employers = f"{count} identifiable {'employer' if count == 1 else 'employers'}"
         sections.extend(("## Observed demand", f"{_postings(demand.posting_count)} and {employers} in the retrieved sample."))
+        if reviewer and demand.top_employers:
+            sections.append("### Employers by posting count")
+            sections.extend(
+                f"- {_markdown_text(employer.name)} · {_postings(employer.posting_count)}"
+                for employer in demand.top_employers
+            )
         if demand.dated_posting_count is not None and demand.unknown_date_count is not None:
             sections.append("### Posting dates")
             if demand.earliest_posted_at and demand.latest_posted_at:
@@ -1487,16 +1498,107 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
                     date_range += f" to {demand.latest_posted_at}"
                 sections.append(f"Reported posting dates for {_postings(demand.dated_posting_count)} · {date_range}.")
             sections.append(f"Unknown posting date for {_postings(demand.unknown_date_count)}.")
+    if reviewer and brief.report_dimensions and brief.report_dimensions.experience_distribution:
+        sections.extend(_experience_markdown(brief.report_dimensions.experience_distribution))
     if outlook := brief.hiring_outlook:
         sections.extend(("## Hiring outlook", f"**{outlook.label}**. {_markdown_text(outlook.reason)}"))
         sections.extend(source(evidence) for evidence in outlook.evidence)
     else:
         sections.extend(("## Hiring difficulty", _markdown_text(brief.hiring_difficulty.message)))
+    if reviewer and brief.recommendations:
+        sections.append("## Recommendations")
+        rec = brief.recommendations
+        if rec.titles:
+            sections.append(f"Suggested title — {_markdown_text(rec.titles[0].label)}.")
+        else:
+            sections.append("Suggested title — insufficient posting evidence.")
+        if rec.pay_bands:
+            band = rec.pay_bands[0]
+            lower, upper = band.lower_bound_distribution, band.upper_bound_distribution
+            low = _readable_pay(lower.median if lower else band.minimum, band.currency)
+            high = _readable_pay(upper.median if upper else band.maximum, band.currency)
+            sections.append(f"Suggested annual base pay — {low}–{high}, based on {_postings(band.posting_count)}.")
+        else:
+            sections.append("Suggested annual base pay — insufficient comparable evidence in the requested currency.")
+        lead = ", ".join(_markdown_text(skill.label) for skill in rec.top_skills)
+        sections.append(f"Lead skills — {lead}." if lead else "Lead skills — insufficient posting evidence.")
+    if reviewer:
+        sections.extend((
+            "## Run notes",
+            f"Analysed {_postings(brief.reviewed_posting_count if brief.reviewed_posting_count is not None else brief.posting_count)}.",
+        ))
+        if notes := brief.run_notes:
+            for record in notes.clarifications:
+                questions = "\n".join(f"- {_markdown_text(question)}" for question in record.questions)
+                sections.append(f"Questions asked\n{questions}\n\nAnswer — {_markdown_text(record.answer)}")
+            if not notes.clarifications:
+                sections.append("No clarification questions were recorded.")
+            sections.extend(f"- {_markdown_text(assumption)}" for assumption in notes.assumptions)
     return "\n\n".join(sections) + "\n"
 
 
 def has_experience_distribution(payload: dict) -> bool:
     return (payload.get("reportDimensions") or {}).get("experienceDistribution") is not None
+
+
+def reviewer_analysis(
+    payload: dict, jobs: dict[str, dict], *, role: str, currency: str | None,
+) -> AnalysisBrief:
+    """Build the local assessment export from the saved report and its posting snapshot."""
+    report = AnalysisBrief.model_validate(payload)
+    report.salary = _saved_annual_salary(
+        report.salary, report.run_notes, legacy="annualObservations" not in (payload.get("salary") or {}),
+    )
+    annual = [group for group in report.salary.groups if group.period == "year"]
+    selected_currency = currency.strip().upper() if currency else (annual[0].currency if len(annual) == 1 else None)
+    groups = [group for group in annual if group.currency == selected_currency]
+    points = [point for point in report.salary.annual_observations if point.currency == selected_currency]
+    disclosure = report.salary.disclosure
+    if disclosure:
+        disclosure.comparable_posting_count = len({item.job_id for group in groups for item in group.evidence})
+    report.salary = SalaryBrief(
+        status="comparable" if groups else "insufficient", groups=groups,
+        disclosure=disclosure, annualObservations=points,
+    )
+    for finding in [*report.skills, *groups]:
+        verified = {item.job_id for item in finding.evidence if _matches_source(item, jobs)}
+        finding.confidence = _confidence(verified, jobs)
+    for finding in report.skills:
+        finding.posting_count = len({item.job_id for item in finding.evidence})
+
+    title = display_role(role) or "Requested role"
+    recommendations = _recommendations(jobs, report.skills, report.salary)
+    matching = next((item for item in recommendations.titles if item.label.casefold() == title.casefold()), None)
+    suggested = matching or next(iter(recommendations.titles), None)
+    recommendations.titles = [suggested] if suggested else []
+    report.recommendations = recommendations
+    report.observed_demand = _observed_demand(jobs)
+    if not has_experience_distribution(payload):
+        if distribution := _legacy_experience(report, jobs):
+            dimensions = report.report_dimensions or ReportDimensions(workArrangements=[], qualifications=[])
+            dimensions.experience_distribution = distribution
+            report.report_dimensions = dimensions
+
+    notes = report.run_notes
+    overview = _summary(title, notes, reviewed_count=report.reviewed_posting_count) if notes else report.brief
+    leaders = ", ".join(skill.label for skill in recommendations.top_skills)
+    pay = (
+        f"{disclosure.disclosed_posting_count} of {disclosure.reviewed_posting_count} ads with available text disclosed pay."
+        if disclosure and disclosure.reviewed_posting_count
+        else "The postings yielded no usable pay disclosure rate."
+    )
+    skills_summary = (
+        f"The leading skills in the postings were {leaders}."
+        if leaders else "The postings yielded no recurring skill signal."
+    )
+    report.brief = " ".join((overview, skills_summary, pay))
+    report.consultant_brief = _consultant_brief(report, title, notes)
+    if report.hiring_outlook is None:
+        report.hiring_outlook = HiringOutlook(label="Insufficient evidence", reason="The saved report contains no supported hiring outlook.")
+    reason = _clean_outlook_reason(report.hiring_outlook.reason) or "The postings yielded insufficient evidence to assess hiring difficulty."
+    report.hiring_outlook.reason = " ".join(reason.split())
+    report.markdown = _markdown(report, jobs, reviewer=True)
+    return report
 
 
 def _legacy_experience(report: AnalysisBrief, jobs: dict[str, dict]) -> ExperienceDistribution | None:
