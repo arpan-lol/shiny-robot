@@ -52,6 +52,7 @@ export interface AnnualPayObservation extends AnalysisEvidence {
   minimum: number | null;
   maximum: number | null;
   estimated?: boolean;
+  periodAssumed?: boolean;
 }
 export interface ReportDimensions {
   workArrangements: Array<{ label: string; postingCount: number; evidence: AnalysisEvidence[] }>;

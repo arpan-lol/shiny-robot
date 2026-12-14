@@ -1,0 +1,49 @@
+.annual-pay-group { margin-top: 1.35rem; }
+.annual-pay-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.annual-pay-heading h3 { margin: 0; font-size: .9rem; font-weight: 700; letter-spacing: .02em; }
+.annual-pay-zoom-controls { display: inline-flex; align-items: center; gap: .3rem; }
+.annual-pay-zoom-controls button { min-width: 2rem; min-height: 2rem; padding: .2rem .55rem; border: 1px solid #d5dce7; border-radius: .5rem; background: #fff; color: #35425a; font: inherit; font-size: .8rem; cursor: pointer; }
+.annual-pay-zoom-controls button:first-child, .annual-pay-zoom-controls button:nth-child(2) { font-size: 1.05rem; font-weight: 650; }
+.annual-pay-zoom-controls button:hover:not(:disabled) { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.annual-pay-zoom-controls button:focus-visible, .annual-pay-mark:focus-visible, .annual-pay-posting-label:focus-visible { outline: 3px solid #5c76c5; outline-offset: 2px; }
+.annual-pay-zoom-controls button:disabled { opacity: .48; cursor: default; }
+.annual-pay-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: .5rem 0 .65rem; padding: 0; list-style: none; color: #46536c; font-size: .76rem; }
+.annual-pay-legend li { display: inline-flex; align-items: center; gap: .4rem; }
+.annual-pay-symbol { display: inline-block; width: .75rem; height: .75rem; flex: 0 0 auto; }
+.annual-pay-symbol.is-range { background: #9bb1ee; }
+.annual-pay-symbol.is-fixed { border-radius: 50%; background: #24734f; }
+.annual-pay-symbol.is-minimum { width: 0; height: 0; border-right: .4rem solid transparent; border-bottom: .7rem solid #a45b00; border-left: .4rem solid transparent; }
+.annual-pay-symbol.is-maximum { width: 0; height: 0; border-top: .7rem solid #7b4ea3; border-right: .4rem solid transparent; border-left: .4rem solid transparent; }
+.annual-pay-symbol.is-midpoint { width: .62rem; height: .62rem; margin-inline: .05rem; background: #364e91; transform: rotate(45deg); }
+.annual-pay-symbol.is-estimated { height: 0; border-top: 2px dashed #526cae; }
+.annual-pay-host { position: relative; min-width: 0; }
+.annual-pay-scroll { width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.annual-pay-svg { display: block; max-width: none; overflow: visible; }
+.annual-pay-gridline { stroke: #d9d9d9; stroke-width: 1; }
+.annual-pay-baseline { stroke: #b3b3b3; stroke-width: 1.5; }
+.annual-pay-tick { fill: #46536c; font: 11px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.annual-pay-axis-title { fill: #35425a; font: 11px system-ui, sans-serif; font-weight: 600; text-anchor: middle; }
+.annual-pay-sticky-axis { pointer-events: none; }
+.annual-pay-sticky-axis rect { fill: #fff; }
+.annual-pay-sticky-axis .annual-pay-axis-title { fill: #35425a; }
+.annual-pay-mark { fill: none; stroke: #526cae; stroke-width: 2; stroke-linecap: square; cursor: crosshair; }
+.annual-pay-mark .annual-pay-cap { stroke-width: 1.5; }
+.annual-pay-mark .annual-pay-hit-area { fill: transparent; stroke: transparent; stroke-width: 0; pointer-events: all; }
+.annual-pay-mark:focus { outline: none; }
+.annual-pay-mark:focus-visible .annual-pay-hit-area { stroke: #35425a; stroke-width: 1.5; stroke-dasharray: 2 2; }
+.annual-pay-mark.is-fixed { fill: #24734f; stroke: #24734f; }
+.annual-pay-mark.is-minimum { fill: #a45b00; stroke: #a45b00; }
+.annual-pay-mark.is-maximum { fill: #7b4ea3; stroke: #7b4ea3; }
+.annual-pay-mark.is-midpoint { fill: #364e91; stroke: #fff; stroke-width: 1.5; }
+.annual-pay-mark.is-estimated { stroke-dasharray: 3 2; }
+.annual-pay-posting-labels { display: flex; box-sizing: border-box; align-items: flex-start; padding-inline-start: 64px; }
+.annual-pay-posting-label-slot { display: flex; min-width: 0; flex: 0 0 auto; justify-content: center; padding-block-end: .35rem; }
+.annual-pay-posting-label { display: inline-flex; max-inline-size: 8rem; align-items: center; gap: .3rem; padding: .35rem .25rem; border: 1px solid transparent; border-radius: .45rem; color: #46536c; font-size: .73rem; font-weight: 580; white-space: nowrap; writing-mode: vertical-rl; }
+.annual-pay-posting-label > span { overflow: hidden; text-overflow: ellipsis; }
+.annual-pay-posting-label:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.annual-pay-posting-label img { width: 1rem; height: 1rem; flex: 0 0 auto; object-fit: contain; }
+.annual-pay-tooltip { position: absolute; z-index: 5; left: 50%; display: grid; width: max-content; max-width: min(22rem, calc(100vw - 2rem), calc(100% - 1rem)); gap: .2rem; padding: .65rem .75rem; transform: translate(-50%, calc(-100% - .55rem)); border: 1px solid #d5dce7; border-radius: .65rem; background: #fff; color: #26334c; box-shadow: 0 6px 20px rgb(23 39 68 / 16%); font-size: .78rem; line-height: 1.4; pointer-events: none; }
+.annual-pay-tooltip.is-below { transform: translate(-50%, .55rem); }
+.annual-pay-tooltip strong { font-size: .82rem; }
+.annual-pay-tooltip q { margin-top: .2rem; color: #526078; }
+.annual-pay-x-title { margin-top: .2rem; color: #35425a; font-size: .75rem; font-weight: 600; text-align: center; }

@@ -194,38 +194,10 @@
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
 .pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
 .pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
+button.pay-disclosure-line { display: inline-flex; align-items: center; gap: .25rem; padding: 0; border: 0; background: transparent; color: var(--run-blue); font: inherit; font-size: .88rem; cursor: pointer; }
+button.pay-disclosure-line:hover { text-decoration: underline; text-underline-offset: .2em; }
+.pay-disclosure-line svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .job-description-copy { margin: 0; padding: .9rem 1rem; border: 1px solid #e2e7ef; border-radius: .85rem; background: var(--run-paper); color: var(--run-ink); font: inherit; font-size: .9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 7px rgb(23 39 68 / 5%), 0 1px 2px rgb(23 39 68 / 4%); }
-.annual-pay-group { margin-top: 1.35rem; }
-.annual-pay-group > h3 { margin: 0; font-size: .9rem; font-weight: 700; letter-spacing: .02em; }
-.annual-pay-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: .5rem 0 .65rem; padding: 0; list-style: none; color: #46536c; font-size: .76rem; }
-.annual-pay-legend li { display: inline-flex; align-items: center; gap: .4rem; }
-.annual-pay-symbol { display: inline-block; width: .75rem; height: .75rem; flex: 0 0 auto; }
-.annual-pay-symbol.is-range { background: #9bb1ee; }
-.annual-pay-symbol.is-fixed { border-radius: 50%; background: #24734f; }
-.annual-pay-symbol.is-minimum { width: 0; height: 0; border-right: .4rem solid transparent; border-bottom: .7rem solid #a45b00; border-left: .4rem solid transparent; }
-.annual-pay-symbol.is-maximum { width: 0; height: 0; border-top: .7rem solid #7b4ea3; border-right: .4rem solid transparent; border-left: .4rem solid transparent; }
-.annual-pay-symbol.is-midpoint { width: .62rem; height: .62rem; margin-inline: .05rem; background: #364e91; transform: rotate(45deg); }
-.annual-pay-symbol.is-estimated { height: 0; border-top: 2px dashed #526cae; }
-.annual-pay-scroll { width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
-.annual-pay-svg { display: block; max-width: none; overflow: visible; }
-.annual-pay-gridline { stroke: #d9d9d9; stroke-width: 1; }
-.annual-pay-baseline { stroke: #b3b3b3; stroke-width: 1.5; }
-.annual-pay-tick { fill: #46536c; font: 11px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-.annual-pay-axis-title { fill: #35425a; font: 11px system-ui, sans-serif; font-weight: 600; text-anchor: middle; }
-.annual-pay-mark { fill: none; stroke: #526cae; stroke-width: 3; stroke-linecap: square; }
-.annual-pay-mark .annual-pay-cap { stroke-width: 2; }
-.annual-pay-mark.is-fixed { fill: #24734f; stroke: #24734f; }
-.annual-pay-mark.is-minimum { fill: #a45b00; stroke: #a45b00; }
-.annual-pay-mark.is-maximum { fill: #7b4ea3; stroke: #7b4ea3; }
-.annual-pay-mark.is-midpoint { fill: #364e91; stroke: #fff; stroke-width: 1.5; }
-.annual-pay-mark.is-estimated { stroke-dasharray: 3 2; }
-.annual-pay-posting-labels { display: flex; box-sizing: border-box; align-items: flex-start; padding-inline-start: 64px; }
-.annual-pay-posting-label-slot { display: flex; min-width: 0; flex: 0 0 auto; justify-content: center; padding-block-end: .35rem; }
-.annual-pay-posting-label { display: inline-flex; max-inline-size: 8rem; align-items: center; gap: .3rem; padding: .35rem .25rem; color: #46536c; font-size: .73rem; font-weight: 580; white-space: nowrap; writing-mode: vertical-rl; }
-.annual-pay-posting-label > span { overflow: hidden; text-overflow: ellipsis; }
-.annual-pay-posting-label:hover, .annual-pay-posting-label:focus-visible { border-color: #9bb1ee; background: var(--run-blue-soft); }
-.annual-pay-posting-label img { width: 1rem; height: 1rem; flex: 0 0 auto; object-fit: contain; }
-.annual-pay-x-title { margin-top: .2rem; color: #35425a; font-size: .75rem; font-weight: 600; text-align: center; }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }
 .posting-evidence-link:is(:hover, :focus-visible) { z-index: 2; }

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { MarketAnalysis } from '../services/sse.service';
+import type { AnnualPayObservation, MarketAnalysis } from '../services/sse.service';
+import AnnualPayChart, { isPlottableAnnualObservation } from './AnnualPayChart';
 import './run-workspace.css';
 
 export type RunPosting = {
@@ -317,91 +318,6 @@ function FindingRow({ label, evidence, postings, openPosting, target, onShowSour
   </article>;
 }
 
-type AnnualPayObservation = NonNullable<MarketAnalysis['salary']['annualObservations']>[number];
-
-function annualObservationValue(observation: AnnualPayObservation) {
-  const { minimum, maximum, kind } = observation;
-  if (kind === 'minimum') return minimum;
-  if (kind === 'maximum') return maximum;
-  if (kind === 'midpoint' && minimum !== null && maximum !== null) return (minimum + maximum) / 2;
-  return minimum ?? maximum;
-}
-
-function isPlottableAnnualObservation(observation: AnnualPayObservation) {
-  const { minimum, maximum, kind } = observation;
-  if (kind === 'range') return minimum !== null && maximum !== null && Number.isFinite(minimum) && Number.isFinite(maximum) && minimum > 0 && maximum >= minimum;
-  if (kind === 'minimum') return minimum !== null && Number.isFinite(minimum) && minimum > 0;
-  if (kind === 'maximum') return maximum !== null && Number.isFinite(maximum) && maximum > 0;
-  const value = annualObservationValue(observation);
-  return value !== null && Number.isFinite(value) && value > 0;
-}
-
-function AnnualPayChart({ currency, observations, postings, openPosting }: { currency: string; observations: AnnualPayObservation[]; postings: RunPosting[]; openPosting?: OpenPosting }) {
-  const postingById = new Map(postings.map((posting) => [posting.id, posting]));
-  const valid = observations.filter(isPlottableAnnualObservation);
-  const locale = currency === 'INR' ? 'en-IN' : undefined;
-  const format = new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 });
-  const axisFormat = new Intl.NumberFormat(locale, { style: 'currency', currency, notation: 'compact' });
-  const maxValue = Math.max(0, ...valid.flatMap((observation) => observation.kind === 'range' ? [observation.minimum!, observation.maximum!] : [annualObservationValue(observation)!]));
-  const magnitude = maxValue > 0 ? 10 ** Math.floor(Math.log10(maxValue)) : 1;
-  const normalized = maxValue / magnitude;
-  const tickStep = (normalized <= 2 ? 0.5 : normalized <= 5 ? 1 : 2) * magnitude;
-  const tickCount = Math.ceil(maxValue / tickStep);
-  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => index * tickStep);
-  const left = Math.max(64, ...ticks.map((tick) => axisFormat.format(tick).length * 7 + 16)), top = 12, bottom = 208, columnWidth = 48;
-  const width = left + Math.max(1, valid.length) * columnWidth + 8;
-  const y = (amount: number) => bottom - (amount / (tickCount * tickStep || 1)) * (bottom - top);
-  const payLabels = { range: 'Range', fixed: 'Fixed', minimum: 'Minimum only', maximum: 'Maximum only', midpoint: 'Midpoint' };
-  const markKinds = new Set(valid.map(({ kind }) => kind));
-  const annualAmount = (item: AnnualPayObservation) => {
-    const value = format.format(annualObservationValue(item)!);
-    if (item.kind === 'minimum') return `at least ${value}`;
-    if (item.kind === 'maximum') return `up to ${value}`;
-    if (item.kind === 'range') return `${value}–${format.format(item.maximum!)}`;
-    return item.kind === 'midpoint' ? `${value} midpoint` : value;
-  };
-  return <section className="annual-pay-group" aria-labelledby={`annual-pay-${encodeURIComponent(currency)}`}>
-    <h3 id={`annual-pay-${encodeURIComponent(currency)}`}>{currency} per year</h3>
-    {valid.length > 0 && <>
-      <ul className="annual-pay-legend" aria-label="Pay mark legend">
-        {([...markKinds]).map((kind) => <li key={kind}><span className={`annual-pay-symbol is-${kind}`} aria-hidden="true" />{payLabels[kind]}</li>)}
-        {valid.some(({ estimated }) => estimated) && <li><span className="annual-pay-symbol is-estimated" aria-hidden="true" />Estimated annual amount</li>}
-      </ul>
-      <div className="annual-pay-scroll">
-        <svg className="annual-pay-svg" role="img" aria-label={`Annual advertised pay in ${currency} by job posting`} width={width} height={bottom + 16} viewBox={`0 0 ${width} ${bottom + 16}`} xmlns="http://www.w3.org/2000/svg">
-          <text className="annual-pay-axis-title" transform={`translate(13 ${(top + bottom) / 2}) rotate(-90)`}>Annual advertised pay</text>
-          {ticks.map((tick) => <g key={tick}><line className="annual-pay-gridline" x1={left} x2={width} y1={y(tick)} y2={y(tick)} /><text className="annual-pay-tick" x={left - 7} y={y(tick) + 4} textAnchor="end">{axisFormat.format(tick)}</text></g>)}
-          <line className="annual-pay-baseline" x1={left} x2={width} y1={bottom} y2={bottom} />
-          {valid.map((item, index) => {
-            const x = left + index * columnWidth + columnWidth / 2, value = annualObservationValue(item) ?? 0, low = item.kind === 'range' ? item.minimum! : value, high = item.kind === 'range' ? item.maximum! : value, posting = postingById.get(item.jobId);
-            return <g className={`annual-pay-mark is-${item.kind}${item.estimated ? ' is-estimated' : ''}`} key={item.jobId}><title>{`${posting?.employer ?? 'Posting'} · ${annualAmount(item)} per year${item.estimated ? ' (estimated)' : ''}`}</title>
-              {item.kind === 'range' && <><line x1={x} x2={x} y1={y(high)} y2={y(low)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={y(high)} y2={y(high)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={y(low)} y2={y(low)} /></>}
-              {item.kind === 'fixed' && <circle cx={x} cy={y(low)} r="5" />}
-              {item.kind === 'minimum' && <path d={`M ${x} ${y(low) - 6} l 7 12 h -14 z`} />}
-              {item.kind === 'maximum' && <path d={`M ${x - 7} ${y(high) - 6} h 14 l -7 12 z`} />}
-              {item.kind === 'midpoint' && <path d={`M ${x} ${y(low) - 6} l 6 6 -6 6 -6 -6 z`} />}
-            </g>;
-          })}
-        </svg>
-        <div className="annual-pay-posting-labels" style={{ minWidth: width, paddingInlineStart: left }}>
-          {valid.map((item) => {
-            const posting = postingById.get(item.jobId);
-            const employer = posting?.employer ?? 'Source posting';
-            const label = `${employer} · ${annualAmount(item)} per year${item.estimated ? ' (estimated)' : ''}`;
-            const content = <>{posting?.logoUrl && <img src={posting.logoUrl} alt="" />}<span>{employer}</span></>;
-            return <span className="annual-pay-posting-label-slot" style={{ width: columnWidth }} key={item.jobId} title={label}>
-              {posting && openPosting
-                ? <button type="button" className="annual-pay-posting-label source-citation" aria-label={label} onClick={() => openPosting(item.jobId, item.quote)}>{content}</button>
-                : <span className="annual-pay-posting-label" aria-label={label}>{content}</span>}
-            </span>;
-          })}
-        </div>
-      </div>
-      <p className="annual-pay-x-title">Job postings</p>
-    </>}
-  </section>;
-}
-
 function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggleCitations, onShowSources }: { analysis: MarketAnalysis; postings: RunPosting[]; openPosting?: OpenPosting; hideCitations: boolean; toggleCitations: () => void; onShowSources: (sources: RunPosting[], label: string) => void }) {
   type CopyOutcome = 'success' | 'failure';
   type DocsOutcome = 'opened-copied' | 'opened-copy-failed' | 'blocked-copied' | 'blocked-copy-failed';
@@ -504,12 +420,27 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       annualObservations.forEach((observation) => byCurrency.set(observation.currency, [...(byCurrency.get(observation.currency) ?? []), observation]));
       const plottedIds = new Set([...byCurrency.values()].flatMap((items) => items.filter(isPlottableAnnualObservation).map(({ jobId }) => jobId)));
       const offChartDisclosureEvidence = (analysis.salary.disclosure?.evidence ?? []).filter(({ jobId }) => !plottedIds.has(jobId));
+      const disclosureText = `${disclosedCount} of ${reviewedCount} ads disclosed pay`;
+      const offChartIds = new Set(offChartDisclosureEvidence.map(({ jobId }) => jobId));
+      const offChartPostings = openPosting ? postings.filter(({ id }) => offChartIds.has(id)) : [];
+      const openOffChartDisclosures = () => {
+        if (offChartPostings.length === 1) {
+          const { id } = offChartPostings[0];
+          const quote = offChartDisclosureEvidence.find(({ jobId }) => jobId === id)?.quote;
+          openPosting?.(id, quote, findingId('disclosure', 0));
+        } else {
+          onShowSources(offChartPostings, 'pay disclosures outside the chart');
+        }
+      };
       return <section className="run-report-group pay-report"><h2>Pay</h2>
-        {reviewedCount > 0 && <p className="pay-disclosure-line">{disclosedCount} of {reviewedCount} ads disclosed pay</p>}
+        {reviewedCount > 0 && (offChartPostings.length > 0
+          ? <button id={findingId('disclosure', 0)} className="pay-disclosure-line" type="button" aria-haspopup="dialog" aria-label={`${disclosureText}. View ${offChartPostings.length} ${offChartPostings.length === 1 ? 'disclosure' : 'disclosures'} outside the chart`} onClick={openOffChartDisclosures}>
+            {disclosureText}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg>
+          </button>
+          : <p id={findingId('disclosure', 0)} className="pay-disclosure-line">{disclosureText}</p>)}
         {analysis.consultantBrief?.compensation?.trim() && annualObservations.length > 0 && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
         {[...byCurrency].map(([currency, observations]) => <AnnualPayChart key={currency} currency={currency} observations={observations} postings={postings} openPosting={openPosting} />)}
         {annualObservations.length === 0 && <p className="pay-guidance">{analysis.consultantBrief?.compensation || 'No annual pay amounts were available to plot.'}</p>}
-        {offChartDisclosureEvidence.length > 0 && <EvidenceList evidence={offChartDisclosureEvidence} postings={postings} openPosting={openPosting} target={findingId('disclosure', 0)} label="Pay disclosed without a plotted annual amount" onShowSources={onShowSources} />}
       </section>;
     })()}
     {analysis.jobDescription !== undefined && <section className="run-report-group sample-job-description">
