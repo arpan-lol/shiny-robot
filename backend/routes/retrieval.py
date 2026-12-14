@@ -4,12 +4,13 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 import logging
 import os
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel
 
 from backend import public_errors
 from backend.config import DEFAULT_TARGET_POSTINGS
@@ -42,6 +43,10 @@ async def run_service(retrieval: Retrieval) -> RunService:
 
 
 Runs = Annotated[RunService, Depends(run_service)]
+
+
+class StopRun(BaseModel):
+    action: Literal["pause", "finish"]
 
 
 @router.post("", status_code=202)
@@ -92,6 +97,26 @@ async def answer_run(run_id: UUID, body: ClarificationAnswer, runs: Runs):
     return {"id": run_id}
 
 
+@router.post("/{run_id}/stop", status_code=202)
+async def stop_run(run_id: UUID, body: StopRun, runs: Runs):
+    await find_run(run_id, runs)
+    try:
+        await runs.stop(run_id, finish=body.action == "finish")
+    except RunConflict as error:
+        raise HTTPException(409, str(error)) from None
+    return {"id": run_id}
+
+
+@router.post("/{run_id}/resume", status_code=202)
+async def resume_run(run_id: UUID, runs: Runs):
+    await find_run(run_id, runs)
+    try:
+        await runs.resume(run_id)
+    except RunConflict as error:
+        raise HTTPException(409, str(error)) from None
+    return {"id": run_id}
+
+
 @router.get("/{run_id}/events", response_class=EventSourceResponse)
 async def run_events(
     run_id: UUID, runs: Runs,
@@ -102,6 +127,9 @@ async def run_events(
     try:
         async with aclosing(runs.events(run_id, max(last_event_id, after))) as source:
             async for event in source:
+                if event is None:
+                    yield ServerSentEvent(event="caught_up", data={})
+                    continue
                 payload = event.payload
                 if event.event == "market":
                     payload = {**payload, "title": display_run_title(payload["title"])}

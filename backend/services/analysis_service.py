@@ -43,6 +43,7 @@ from backend.services.employer_feeds import country_name
 from backend.services.experience_evidence import recover_requirements
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
+from backend.services.run_control import continue_retrieval, run_control
 from backend.services.prompts.screening import SCREENING_INSTRUCTIONS
 from backend.services.trace_service import extraction_batch_id, trace_event
 from backend.types.retrieval import (
@@ -183,6 +184,7 @@ class OutlookArguments(BaseModel):
 
 class HiringOutlookArguments(BaseModel):
     outlook: OutlookArguments
+    job_description: str | None = None
 
 
 class PostingResultArguments(BaseModel):
@@ -257,7 +259,7 @@ async def _screen_postings(model: BaseChatModel, batch: list[dict], context: dic
 
 
 @tool(args_schema=HiringOutlookArguments)
-def record_hiring_outlook(outlook: OutlookArguments) -> None:
+def record_hiring_outlook(outlook: OutlookArguments, job_description: str | None = None) -> None:
     """Submit the hiring outlook based on the reviewed postings."""
 
 
@@ -1031,6 +1033,8 @@ async def _extract_available(
 
     failure = "The model did not return a usable result for every posting."
     for attempt in range(MAX_MODEL_RETRIES + 1):
+        if not await continue_retrieval():
+            return [*completed, await _incomplete_extraction(pending, context, "run finished early")]
         payload = _extraction_payload(pending, context, partial_description=partial_description)
         serialized = _extraction_json(payload)
         estimated_tokens = token_batch.estimate(serialized)
@@ -1141,16 +1145,16 @@ async def _extract_available(
 
 def _combined_findings(
     context: dict, skills: list[ReportFinding], salary: SalaryBrief, jobs: dict[str, dict],
-    experience_by_job: dict[str, ExperienceObservation], failed_posting_ids: set[str], *, role: str,
+    experience_by_job: dict[str, ExperienceObservation], *, role: str, retrieved_count: int,
 ) -> dict:
     skill_signals = []
+    leading_skills = {finding.label for finding in _leading_findings(skills)}
     for finding in skills:
-        exact = [item for item in finding.evidence if _matches_source(item, jobs)]
+        example = next((item for item in finding.evidence if _matches_source(item, jobs)), None) if finding.label in leading_skills else None
         skill_signals.append({
             "label": finding.label,
             "postingCount": len(finding.evidence),
-            "verifiedPostingCount": len(exact),
-            "example": exact[0].model_dump() if exact else None,
+            **({"example": example.model_dump()} if example else {}),
         })
 
     pay_by_currency: dict[str, list[AnnualPayPoint]] = defaultdict(list)
@@ -1181,8 +1185,8 @@ def _combined_findings(
         "current_keywords": context["keywords"],
         "markets": context["markets"],
         "constraints": context["constraints"],
-        "retrieved_posting_count": len(jobs),
-        "reviewed_posting_count": len(jobs) - len(failed_posting_ids),
+        "retrieved_posting_count": retrieved_count,
+        "reviewed_posting_count": len(jobs),
         "employer_count": len(_employer_names(jobs.values())),
         "search_plan": context.get("search_plan"),
         "skills": skill_signals,
@@ -1202,18 +1206,20 @@ def _combined_findings(
 
 async def _assess_outlook(
     model: BaseChatModel, payload: dict, jobs: dict[str, dict],
-) -> HiringOutlook | None:
+) -> tuple[HiringOutlook | None, str | None]:
     if not (
         payload["skills"] or payload["pay"]["disclosedPostingCount"] or payload["experience"]["postingCount"]
     ):
-        return None
+        return None, None
     model = without_transport_retries(model)
     for attempt in range(MAX_MODEL_RETRIES + 1):
         await trace_event("outlook.input", payload)
         messages = [("system", OUTLOOK_INSTRUCTIONS), ("human", json.dumps(payload, ensure_ascii=False))]
         azure_response_headers.set({})
         try:
-            bound, record = prepare_model_call(model, [record_hiring_outlook], messages)
+            bound, record = prepare_model_call(
+                model, [record_hiring_outlook], messages, reasoning_effort="low", final_pass=True,
+            )
             decision = None
             try:
                 decision = await bound.ainvoke(messages)
@@ -1232,6 +1238,7 @@ async def _assess_outlook(
                 await _wait_for_retry(error, attempt, rate_limited=kind == "rate")
             continue
         try:
+            await trace_event("outlook.decision", decision)
             if decision.response_metadata.get("normalized_finish_reason") in {"refusal", "content_filter"}:
                 break
             (call,) = decision.tool_calls
@@ -1239,16 +1246,17 @@ async def _assess_outlook(
                 raise ValueError("Unexpected hiring outlook tool")
             args = HiringOutlookArguments.model_validate(call["args"])
             signals = [*payload["skills"], *payload["pay"]["annualByCurrency"], payload["experience"]]
-            supplied = {(example["jobId"], example["quote"]) for item in signals if (example := item["example"])}
+            supplied = {(example["jobId"], example["quote"]) for item in signals if (example := item.get("example"))}
             args.outlook.evidence = [item for item in args.outlook.evidence if (item.jobId, item.quote) in supplied]
             outlook = _verified_outlook(args.outlook, jobs)
-            if outlook is None:
-                raise ValueError("Hiring outlook lacked a usable reason or source citation")
+            draft = (args.job_description or "").strip() or None
+            if outlook is None and draft is None:
+                raise ValueError("Final pass lacked a usable result")
         except (AttributeError, KeyError, ValidationError, ValueError) as error:
             await trace_event("outlook.error", {"attempt": attempt, "error": error})
             continue
-        await trace_event("outlook.result", outlook)
-        return outlook
+        await trace_event("outlook.result", {"outlook": outlook, "jobDescription": draft})
+        return outlook, draft
     raise AnalysisError("The hiring outlook could not be assessed.")
 
 
@@ -1505,10 +1513,17 @@ def _job_description(brief: AnalysisBrief, role: str, work_arrangement: str | No
     location = f"[Confirm hiring location within {location}]" if location else "[City or eligible remote locations]"
     arrangement = work_arrangement or "[Remote, hybrid, or on-site]"
     qualifications = brief.report_dimensions.qualifications if brief.report_dimensions else []
-    required = [item.label for item in qualifications if item.required_posting_count]
+    strongest_required = max((item.required_posting_count for item in qualifications), default=0)
+    required = list(dict.fromkeys(
+        item.label for item in qualifications
+        if strongest_required >= MIN_REPEATED_EVIDENCE_POSTINGS and item.required_posting_count == strongest_required
+    ))
     required_keys = {label.casefold() for label in required}
+    preferred_options = [item for item in qualifications if item.label.casefold() not in required_keys]
+    strongest_preferred = max((item.preferred_posting_count for item in preferred_options), default=0)
     preferred = [
-        item.label for item in qualifications if item.preferred_posting_count and item.label.casefold() not in required_keys
+        item.label for item in preferred_options
+        if strongest_preferred >= MIN_REPEATED_EVIDENCE_POSTINGS and item.preferred_posting_count == strongest_preferred
     ]
     lead_skills = [item.label for item in _leading_findings(brief.skills)]
     if not preferred:
@@ -1516,7 +1531,7 @@ def _job_description(brief: AnalysisBrief, role: str, work_arrangement: str | No
         alternatives = [item for item in brief.skills if item.label.casefold() not in excluded]
         preferred = [item.label for item in _leading_findings(alternatives)]
 
-    opening = f"We’re hiring for a {title} role on [team name]. You’ll own [what this hire will deliver and who it serves]."
+    opening = f"Join [team name] as a {title}. You’ll help deliver [what this hire will do and who it serves]."
     responsibilities = ["- Set the approach for your work, agree how success will be measured, and deliver it with the teams involved."]
     if lead_skills:
         examples = ", ".join(lead_skills)
@@ -1805,7 +1820,7 @@ def public_analysis(
         perspective = perspective or _market_perspective(report, title)
         public["brief"] = summary
         public["marketPerspective"] = perspective
-        if not public.get("jobDescription"):
+        if not public.get("jobDescription") or (notes and "role on [team name]. You’ll own [" in public["jobDescription"]):
             public["jobDescription"] = _job_description(report, title)
         if not public.get("consultantBrief") or is_saved_format:
             consultant = _consultant_brief(report, title, notes)
@@ -2000,6 +2015,11 @@ async def review_postings(
 
         offset = 0
         while offset < len(postings):
+            if not await continue_retrieval():
+                new_extractions.append(await _incomplete_extraction(
+                    {job["id"]: job for job in postings[offset:]}, context, "run finished early",
+                ))
+                break
             context["known_skills"] = [
                 skill_labels[key] for key, citations in skill_postings.items()
                 if len(citations) >= MIN_REPEATED_EVIDENCE_POSTINGS
@@ -2056,6 +2076,10 @@ async def analyse_postings(
     jobs = state["jobs"]
     context = _review_context(state)
     extractions = await review_postings(model, state, on_event=on_event)
+    control = run_control.get()
+    if control is not None:
+        await control.wait()
+        control.finalizing = True
     excluded = {job_id for item in extractions for job_id in item.excluded_postings if job_id in jobs}
     retrieved_count = len(jobs)
     failed_posting_ids = {job_id for item in extractions for job_id in item.failed_posting_ids if job_id in jobs}
@@ -2086,21 +2110,6 @@ async def analyse_postings(
         raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
     reviewed = jobs
     experience = _overall_experience(extractions, reviewed)
-    if len(posting_batches) > 1:
-        payload = _combined_findings(context, skills, salary, jobs, experience, failed_posting_ids, role=role)
-        try:
-            result = await _assess_outlook(model, payload, jobs)
-        except AnalysisError:
-            outlook_failed = True
-        else:
-            if result is not None:
-                outlook = result
-                outlook_failed = False
-    if outlook is None and not outlook_failed:
-        outlook = HiringOutlook(
-            label="Insufficient evidence",
-            reason="The retrieved postings did not support a directional hiring outlook.",
-        )
     brief = AnalysisBrief(
         postingCount=notes.posting_count,
         exploredPostingCount=retrieved_count,
@@ -2115,21 +2124,41 @@ async def analyse_postings(
         recommendations=_recommendations(jobs, skills, salary),
         runNotes=notes,
         observedDemand=_observed_demand(jobs),
-        hiringOutlook=outlook,
         hiringDifficulty=HiringDifficulty(
-            status="insufficient" if outlook.label == "Insufficient evidence" else "assessed",
-            message=f"{outlook.label}. {outlook.reason}",
-        ) if outlook is not None else HiringDifficulty(
             status="unavailable", message="Hiring outlook could not be assessed. Other findings are available.",
         ),
         markdown="",
     )
+    brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
+    if posting_batches:
+        payload = _combined_findings(context, skills, salary, jobs, experience, role=role, retrieved_count=retrieved_count)
+        payload["job_description_draft"] = brief.job_description
+        try:
+            assessed, revised_draft = await _assess_outlook(model, payload, jobs)
+        except AnalysisError:
+            outlook_failed = outlook is None
+        else:
+            outlook = assessed or outlook
+            if assessed is not None or revised_draft is not None:
+                outlook_failed = outlook is None
+            if revised_draft:
+                brief.job_description = revised_draft
+    if outlook is None and not outlook_failed:
+        outlook = HiringOutlook(
+            label="Insufficient evidence",
+            reason="The retrieved postings did not support a directional hiring outlook.",
+        )
+    if outlook is not None:
+        brief.hiring_outlook = outlook
+        brief.hiring_difficulty = HiringDifficulty(
+            status="insufficient" if outlook.label == "Insufficient evidence" else "assessed",
+            message=f"{outlook.label}. {outlook.reason}",
+        )
     brief.consultant_brief = _consultant_brief(brief, role, notes)
     brief.market_perspective = _market_perspective(brief, role)
     if (plan := notes.search_plan) and len(jobs) < plan.target_postings:
         brief.market_perspective = (
             f"This brief covers {len(jobs)} of {plan.target_postings} planned postings. "
         ) + brief.market_perspective
-    brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
     brief.markdown = _markdown(brief, jobs)
     return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]

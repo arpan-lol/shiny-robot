@@ -39,6 +39,7 @@ def analysis_input_token_limit(model_name: str) -> int:
 DEFAULT_TARGET_POSTINGS = 200
 MAX_EXPLORED_TARGET_MULTIPLIER = 5
 GPT5_REFERENCE_RUN_USD = 2.0
+GPT5_FINAL_PASS_USD = 0.05
 # Published standard GPT-5 rates per million tokens and provider output limit.
 GPT5_REFERENCE_INPUT_USD = 1.25
 GPT5_REFERENCE_OUTPUT_USD = 10.0

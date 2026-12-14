@@ -1,11 +1,12 @@
 import type { ScoutIntake, JobPosting, MarketAnalysis } from './sse.service';
 
-export type RunPhase = 'planning' | 'searching' | 'analysing' | 'summarizing' | 'completed' | 'failed' | 'interrupted' | 'awaiting_answer';
+export type RunPhase = 'planning' | 'searching' | 'analysing' | 'summarizing' | 'paused' | 'completed' | 'failed' | 'interrupted' | 'awaiting_answer';
 export type RunSummary = { id: string; title: string; status: RunPhase; createdAt: string };
 export type RunRecord = RunSummary & { description: string | null };
 export type RunActivity = { phase: RunPhase; message: string; at: string };
 
 export type RunStreamEvent =
+  | { type: 'caught_up'; data: null }
   | { type: 'activity'; data: RunActivity }
   | { type: 'market'; data: { title: string } }
   | { type: 'job'; data: JobPosting & { logo?: string | null } }
@@ -53,6 +54,16 @@ export function answerRun(runId: string, answer: string | Record<string, string>
   return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/answer`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(typeof answer === 'string' ? { answer } : { answers: answer }),
   });
+}
+
+export function stopRun(runId: string, action: 'finish' | 'pause') {
+  return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/stop`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+  });
+}
+
+export function resumeRun(runId: string) {
+  return requestJson<{ id: string }>(`/api/runs/${encodeURIComponent(runId)}/resume`, { method: 'POST' });
 }
 
 export function runEventsUrl(runId: string, after?: string) {

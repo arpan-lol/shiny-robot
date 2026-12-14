@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import RunDetail, { type RunDetailData, type RunPosting } from './RunDetail';
-import { answerRun, getRun, runEventsUrl, type RunActivity, type RunStreamEvent } from '../services/runs.service';
+import { answerRun, getRun, resumeRun, runEventsUrl, stopRun, type RunActivity, type RunStreamEvent } from '../services/runs.service';
 
 function pathRunId() {
   if (typeof window === 'undefined') return '';
@@ -85,21 +86,40 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     }
 
     let disposed = false;
+    let replayingStream = true;
+    let replayUpdates: ((run: RunDetailData) => RunDetailData)[] = [];
+    setReplaying(true);
     excludedPostingIdsRef.current = new Set();
     const closeStream = () => {
       eventSource.current?.close();
       eventSource.current = null;
     };
     const update = (change: (current: RunDetailData) => RunDetailData) => {
-      if (!disposed) setRun((current) => current ? change(current) : current);
+      if (disposed) return;
+      if (replayingStream) replayUpdates.push(change);
+      else setRun((current) => current ? change(current) : current);
     };
     const openStream = (after?: string) => {
       if (disposed) return;
       closeStream();
+      replayingStream = true;
+      setReplaying(true);
       const source = new EventSource(runEventsUrl(runId, after));
       eventSource.current = source;
       source.onopen = () => update((current) => ({ ...current, error: undefined }));
-      source.onerror = () => update((current) => ({ ...current, error: 'The activity connection was interrupted. The browser will try to reconnect.' }));
+      source.onerror = () => {
+        replayingStream = true;
+        setReplaying(true);
+        setRun((current) => current ? { ...current, error: 'The activity connection was interrupted. The browser will try to reconnect.' } : current);
+      };
+      source.addEventListener('caught_up', () => {
+        if (eventSource.current !== source) return;
+        const updates = replayUpdates;
+        replayUpdates = [];
+        flushSync(() => setRun((current) => current ? updates.reduce((run, change) => change(run), current) : current));
+        replayingStream = false;
+        setReplaying(false);
+      });
       source.addEventListener('stream_end', () => {
         if (eventSource.current === source) closeStream();
       });
@@ -113,14 +133,14 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
         });
       };
 
-      listen('activity', (data) => {
+      listen('activity', (data, id) => {
         const activity = data as RunActivity;
         update((current) => ({
           ...current,
           status: activity.phase,
           questions: activity.phase === 'planning' ? undefined : current.questions,
           analysis: activity.phase === 'planning' ? null : current.analysis,
-          activities: [...current.activities, { ...activity, id: lastEventId.current }],
+          activities: [...current.activities, { ...activity, id }],
         }));
       });
       listen('market', (data) => update((current) => ({ ...current, title: (data as { title: string }).title })));
@@ -148,7 +168,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
       listen('analysis', (data) => update((current) => ({ ...current, analysis: data as RunDetailData['analysis'], skills: mergeSkills(current.skills, analysisSkills(data)) })));
       listen('questions', (data) => {
         const payload = data as { questions: string[]; fields?: { id: string; label: string; type: 'text' | 'select'; options: string[] }[] };
-        update((current) => ({ ...current, questions: Array.isArray(payload) ? { questions: payload } : payload }));
+        update((current) => ({ ...current, status: 'awaiting_answer', questions: Array.isArray(payload) ? { questions: payload } : payload }));
       });
       listen('end', (data) => {
         const end = data as { status: string; message?: string };
@@ -163,7 +183,6 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
 
     getRun(runId).then((record) => {
       if (disposed) return;
-      setReplaying(['completed', 'failed', 'interrupted', 'awaiting_answer'].includes(record.status));
       setRun({ ...record, postings: [], skills: [], activities: [], analysis: null });
       setLoadingError('');
       openStream();
@@ -182,7 +201,6 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     setRun((current) => current ? { ...current, error: undefined } : current);
     try {
       await answerRun(runId, answer);
-      setReplaying(false);
       setRun((current) => current ? { ...current, questions: undefined, status: 'planning', error: undefined } : current);
       connectRef.current(lastEventId.current || undefined);
     } catch (error) {
@@ -191,7 +209,17 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     }
   }
 
+  async function stopCurrentRun(action: 'finish' | 'pause') {
+    if (!runId) return;
+    await stopRun(runId, action);
+  }
+
+  async function resumeCurrentRun() {
+    if (!runId) return;
+    await resumeRun(runId);
+  }
+
   if (loadingError) return <StreamErrorPage message={loadingError} />;
   if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
-  return <RunDetail run={run} onAnswer={submitAnswer} replaying={replaying} />;
+  return <RunDetail run={run} onAnswer={submitAnswer} onStop={stopCurrentRun} onResume={resumeCurrentRun} replaying={replaying} />;
 }

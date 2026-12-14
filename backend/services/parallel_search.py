@@ -8,6 +8,7 @@ from time import perf_counter
 
 from backend.public_errors import SOURCE_FAILED, SOURCE_UNAVAILABLE
 from backend.services.job_source import JobPage, JobSource, JobSourceUnavailable
+from backend.services.run_control import continue_retrieval
 from backend.services.trace_service import trace_event
 from backend.types.retrieval import Cohort, Job, SourceProgress
 
@@ -82,6 +83,8 @@ async def fetch_provider(
 
     batch_pages = getattr(provider.source, "pages", None)
     if batch_pages and scheduled:
+        if not await continue_retrieval():
+            return ProviderPass(jobs, next_progress, errors)
         for cohort in scheduled:
             count(cohort)
         try:
@@ -94,6 +97,8 @@ async def fetch_provider(
                 accept(cohort, page)
     else:
         for cohort in scheduled:
+            if not await continue_retrieval():
+                break
             count(cohort)
             try:
                 page = await provider.source.page(keywords, cohort)

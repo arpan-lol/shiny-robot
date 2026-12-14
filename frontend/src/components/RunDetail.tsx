@@ -17,7 +17,7 @@ export type RunPosting = {
 
 export type RunActivity = {
   id: string;
-  phase: 'planning' | 'searching' | 'analysing' | 'summarizing' | 'completed' | 'failed' | 'interrupted' | 'awaiting_answer';
+  phase: 'planning' | 'searching' | 'analysing' | 'summarizing' | 'paused' | 'completed' | 'failed' | 'interrupted' | 'awaiting_answer';
   message: string;
   at: string;
 };
@@ -56,13 +56,6 @@ function EmployerMark({ posting }: { posting: RunPosting }) {
   return <span className="employer-mark" aria-hidden="true">
     {posting.logoUrl && !failed ? <img src={posting.logoUrl} alt="" onError={() => setFailed(true)} /> : initials(posting.employer)}
   </span>;
-}
-
-function SkillBadge({ skill }: { skill: RunSkill }) {
-  return <li className="skill-badge" key={skill.key}>
-    {skill.postingCount > 1 && <strong>{skill.postingCount}</strong>}
-    <span>{skill.label}</span>
-  </li>;
 }
 
 type Evidence = { jobId: string; quote: string };
@@ -237,7 +230,7 @@ function PostingPreview({ posting, highlights }: { posting: RunPosting; highligh
   const last = match ? segments.containing(match.end - 1) : first;
   const text = first && last ? description.slice(first.index, last.index + last.segment.length).trim() : '';
   if (!text) return null;
-  return <span className="posting-card-preview">{renderHighlights(text, highlightRanges(text, posting.id, highlights))}</span>;
+  return <span className="posting-card-preview is-clamped">{renderHighlights(text, highlightRanges(text, posting.id, highlights))}</span>;
 }
 
 function SourceCitation({ posting, onOpen }: { posting: RunPosting; onOpen: () => void }) {
@@ -448,7 +441,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
         </>;
       })()}
     </section>}
-    {(() => { const label = analysis.hiringOutlook?.label ?? 'Insufficient evidence'; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2><span className="outlook-badge">{label}</span></div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
+    {(() => { const label = analysis.hiringOutlook?.label; const tone = label === 'Favourable' ? 'favourable' : label === 'Competitive' ? 'competitive' : label === 'Hard to fill' ? 'hard-to-fill' : 'insufficient'; return <section className={`run-outlook outlook-${tone}`} id={findingId('outlook', 0)} tabIndex={-1} aria-labelledby="hiring-outlook-title"><div className="outlook-heading"><h2 id="hiring-outlook-title">Hiring outlook</h2>{label && <span className="outlook-badge">{label}</span>}</div><p>{analysis.hiringOutlook?.reason ?? analysis.hiringDifficulty?.message ?? 'There is not enough comparable evidence to assess this market.'}</p>{analysis.hiringOutlook?.evidence && <EvidenceList evidence={analysis.hiringOutlook.evidence} postings={postings} openPosting={openPosting} target={findingId('outlook', 0)} label="Hiring outlook" onShowSources={onShowSources} />}</section>; })()}
     {analysis.consultantBrief && <section className="consultant-brief" aria-label="Consultant brief">
       {([
         ['Market read', analysis.consultantBrief.marketRead],
@@ -515,7 +508,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
   </section>;
 }
 
-export default function RunDetail({ run, onAnswer, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; replaying?: boolean }) {
+export default function RunDetail({ run, onAnswer, onStop, onResume, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; onStop?: (action: 'finish' | 'pause') => Promise<void> | void; onResume?: () => Promise<void> | void; replaying?: boolean }) {
   const { postings } = run;
   const [selected, setSelected] = useState<{ id: string; quote?: string; findingId?: string } | null>(null);
   const [hideCitations, setHideCitations] = useState(false);
@@ -524,12 +517,17 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   const [answer, setAnswer] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const [stopError, setStopError] = useState('');
   const clarificationDialog = useRef<HTMLDialogElement>(null);
+  const stopDialog = useRef<HTMLDialogElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const queueRef = useRef<HTMLDivElement>(null);
   const queuePositions = useRef(new Map<string, number>());
   const [queueWidth, setQueueWidth] = useState(0);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set(run.postings.map(({ id }) => id)));
+  const [arrivingIds, setArrivingIds] = useState<Set<string>>(() => new Set());
   const knownIds = useRef(new Set(run.postings.map(({ id }) => id)));
   const pendingIds = useRef<string[]>([]);
   const revealTimer = useRef<number | undefined>(undefined);
@@ -537,6 +535,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   const capacityRef = useRef(0);
   const overflowReached = useRef(false);
   const [visibleSkillKeys, setVisibleSkillKeys] = useState<Set<string>>(() => new Set(run.skills.map(({ key }) => key)));
+  const [arrivingSkillKeys, setArrivingSkillKeys] = useState<Set<string>>(() => new Set());
   const visibleSkillKeysRef = useRef(visibleSkillKeys);
   const knownSkillKeys = useRef(new Set(run.skills.map(({ key }) => key)));
   const pendingSkillKeys = useRef<string[]>([]);
@@ -604,6 +603,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     }
     if (!additions.length) return;
     additions.forEach(({ id }) => knownIds.current.add(id));
+    setArrivingIds((current) => new Set([...current, ...additions.map(({ id }) => id)]));
     pendingIds.current.push(...additions.map(({ id }) => id).reverse());
     if (overflowReached.current || (capacityRef.current > 0 && visibleIdsRef.current.size >= capacityRef.current)) {
       overflowReached.current = true;
@@ -640,6 +640,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     }
     if (!additions.length) return;
     additions.forEach(({ key }) => knownSkillKeys.current.add(key));
+    setArrivingSkillKeys((current) => new Set([...current, ...additions.map(({ key }) => key)]));
     pendingSkillKeys.current.push(...additions.map(({ key }) => key));
     const revealNext = () => {
       const key = pendingSkillKeys.current.shift();
@@ -656,6 +657,10 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   useEffect(() => () => { if (skillRevealTimer.current !== undefined) window.clearTimeout(skillRevealTimer.current); }, []);
 
   const visiblePostings = postings.filter(({ id }) => visibleIds.has(id));
+  const visibleSkills = run.skills.filter(({ key }) => visibleSkillKeys.has(key))
+    .map((skill, index) => ({ skill, index }))
+    .sort((left, right) => right.skill.postingCount - left.skill.postingCount || left.index - right.index)
+    .map(({ skill }) => skill);
   const cardWidth = 288;
   const gap = 12;
   const columns = queueWidth ? Math.max(1, Math.floor((queueWidth + gap) / (cardWidth + gap))) : 1;
@@ -680,7 +685,9 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     searching: 'Searching for matching roles',
     analysing: 'Reviewing job postings',
     summarizing: 'Writing the brief',
+    paused: 'Search paused',
   } as Partial<Record<RunActivity['phase'], string>>)[run.status];
+  const canStop = ['planning', 'searching', 'analysing', 'paused'].includes(run.status);
   useEffect(() => {
     const dialog = clarificationDialog.current;
     if (!dialog) return;
@@ -722,7 +729,16 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     <div className="run-detail-grid">
       <section className="run-brief" aria-labelledby="run-title">
         <h1 id="run-title">{run.title}</h1>
-        {progressLabel && <p className="run-progress-status" role="status"><span className="analysis-loader" aria-hidden="true" />{progressLabel}</p>}
+        {progressLabel && <div className="run-progress-row"><p className="run-progress-status" role="status">{run.status !== 'paused' && <span className="analysis-loader" aria-hidden="true" />}{progressLabel}</p>{canStop && onStop && <button className="run-stop-button" type="button" aria-label={run.status === 'paused' ? 'Search actions' : 'Stop search'} title={run.status === 'paused' ? 'Search actions' : 'Stop search'} onClick={() => stopDialog.current?.showModal()}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="1.5" /></svg></button>}{run.status === 'paused' && onResume && <button className="run-resume-button" type="button" disabled={resuming || stopping} onClick={async () => { setResuming(true); setStopError(''); try { await onResume(); } catch (error) { setStopError(error instanceof Error ? error.message : 'The search could not be resumed. Try again.'); } finally { setResuming(false); } }}>{resuming ? 'Resuming…' : 'Resume'}</button>}</div>}
+        {stopError && <p className="run-inline-message run-inline-error" role="alert">{stopError}</p>}
+        <dialog ref={stopDialog} className="run-stop-dialog" aria-labelledby="run-stop-title" onClick={(event) => { if (event.target === stopDialog.current) stopDialog.current?.close(); }}>
+          <h2 id="run-stop-title">{run.status === 'paused' ? 'Search paused' : 'Stop search'}</h2>
+          {stopError && <p className="run-inline-message run-inline-error" role="alert">{stopError}</p>}
+          {run.status === 'paused' && onResume && <button type="button" disabled={resuming || stopping} onClick={async () => { setResuming(true); setStopError(''); try { await onResume(); stopDialog.current?.close(); } catch (error) { setStopError(error instanceof Error ? error.message : 'The search could not be resumed. Try again.'); } finally { setResuming(false); } }}>{resuming ? 'Resuming…' : 'Resume'}</button>}
+          {onStop && run.status !== 'paused' && <button type="button" disabled={stopping || resuming} onClick={async () => { setStopping(true); setStopError(''); try { await onStop('pause'); stopDialog.current?.close(); } catch (error) { setStopError(error instanceof Error ? error.message : 'The search could not be paused. Try again.'); } finally { setStopping(false); } }}>{stopping ? 'Pausing…' : 'Pause now'}</button>}
+          {onStop && <button type="button" disabled={stopping || resuming} onClick={async () => { setStopping(true); setStopError(''); try { await onStop('finish'); stopDialog.current?.close(); } catch (error) { setStopError(error instanceof Error ? error.message : 'The brief could not be finished. Try again.'); } finally { setStopping(false); } }}>{stopping ? 'Finishing…' : 'Finish brief'}</button>}
+          <button type="button" className="run-stop-dismiss" disabled={stopping || resuming} onClick={() => stopDialog.current?.close()}>Cancel</button>
+        </dialog>
         {clarification && <button className="broaden-action" type="button" onClick={() => clarificationDialog.current?.showModal()}>Answer questions</button>}
         <p className="run-brief-summary">{run.description}</p>
         {run.error && <p className="run-inline-message run-inline-error" role="alert">{run.error}</p>}
@@ -741,7 +757,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
     <section className="run-postings" aria-labelledby="run-postings-title">
       <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2></div></div>
       {postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-        {queuePostings.map((posting) => <article className="posting-queue-card" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id}>
+        {queuePostings.map((posting) => <article className={`posting-queue-card${arrivingIds.has(posting.id) ? ' is-arriving' : ''}`} id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id}>
           <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
           <span className="posting-card-title">{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</span>
           <PostingPreview posting={posting} highlights={highlights} />
@@ -749,9 +765,10 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
         </article>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
-      {run.skills.some(({ key }) => visibleSkillKeys.has(key)) && <ul className="skill-badges" aria-label="Observed skills">
-        {run.skills.filter(({ key }) => visibleSkillKeys.has(key))
-          .map((skill) => <SkillBadge key={skill.key} skill={skill} />)}
+      {visibleSkills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">
+        {visibleSkills.map((skill) => <li className={`skill-badge${arrivingSkillKeys.has(skill.key) ? ' is-arriving' : ''}`} key={skill.key}>
+          {skill.postingCount > 1 && <strong>{skill.postingCount}</strong>}<span>{skill.label}</span>
+        </li>)}
       </ul>}
     </section>
     {run.analysis && <AnalysisReport analysis={run.analysis} postings={postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}

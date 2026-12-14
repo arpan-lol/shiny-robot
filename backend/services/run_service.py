@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from backend.services.analysis_service import display_role
 from backend.services.employer_feeds import country_name
 from backend.services.model_budget import ModelBudget, run_model_budget
+from backend.services.run_control import RunControl, run_control
 from backend.services.retrieval_service import RetrievalService, clarification_value
 from backend.services.trace_service import TraceStore
 from backend.types.retrieval import (
@@ -158,6 +159,7 @@ class RunService:
         self.store = store
         self.retrieval = retrieval
         self._tasks: dict[UUID, asyncio.Task] = {}
+        self._controls: dict[UUID, RunControl] = {}
         self._changed = asyncio.Condition()
         self._initialized = False
 
@@ -203,7 +205,41 @@ class RunService:
     def _launch(self, run_id: UUID, request: RetrievalRequest) -> None:
         if run_id in self._tasks:
             raise RunConflict("This run already has an active action.")
-        self._tasks[run_id] = asyncio.create_task(self._work(run_id, request))
+        control = self._controls[run_id] = RunControl()
+        self._tasks[run_id] = asyncio.create_task(self._work(run_id, request, control))
+
+    async def stop(self, run_id: UUID, *, finish: bool) -> None:
+        control = self._controls.get(run_id)
+        if control is None:
+            raise RunConflict("This run can no longer be paused or finished early.")
+        async with control.lock:
+            row = await self.get(run_id)
+            if control.finishing or control.finalizing or row["status"] not in {"planning", "searching", "analysing", "paused"}:
+                raise RunConflict("This run can no longer be paused or finished early.")
+            control.ready.clear()
+            control.finishing = finish
+            try:
+                if finish:
+                    await self._activity(run_id, "summarizing", "Finishing with the reviewed postings.")
+                else:
+                    await self._activity(run_id, "paused", "Run paused.")
+            except Exception:
+                control.finishing = False
+                control.ready.set()
+                raise
+            if finish:
+                control.ready.set()
+
+    async def resume(self, run_id: UUID) -> None:
+        control = self._controls.get(run_id)
+        if control is None:
+            raise RunConflict("This run is not paused.")
+        async with control.lock:
+            row = await self.get(run_id)
+            if control.finishing or row["status"] != "paused":
+                raise RunConflict("This run is not paused.")
+            await self._activity(run_id, "searching", "Search resumed.")
+            control.ready.set()
 
     async def _append(self, run_id: UUID, event: str, payload: dict, **fields: Any) -> None:
         if event == "activity":
@@ -215,13 +251,14 @@ class RunService:
     async def _activity(self, run_id: UUID, phase: str, message: str) -> None:
         await self._append(run_id, "activity", {"phase": phase, "message": message}, status=phase)
 
-    async def _work(self, run_id: UUID, request: RetrievalRequest) -> None:
+    async def _work(self, run_id: UUID, request: RetrievalRequest, control: RunControl) -> None:
         budget = ModelBudget()
         budget_token = run_model_budget.set(budget)
+        control_token = run_control.set(control)
         try:
             await self._activity(run_id, "planning", "Planning the search.")
             outcome: dict = {}
-            waiting = False
+            questions = None
             row = await self.get(run_id)
             intake = StartRetrieval.model_validate(row["intake"])
             async for event, payload in self.retrieval.stream(request, new_thread_id=str(run_id)):
@@ -231,17 +268,23 @@ class RunService:
                         [place.name for place in intake.places] or payload["locations"],
                     )
                     await self._append(run_id, "market", {"title": title}, title=title)
+                elif event == "activity":
+                    async with control.lock:
+                        if control.ready.is_set() and not control.finishing:
+                            await self._append(run_id, event, payload, status=payload["phase"])
+                elif event == "questions":
+                    questions = payload
                 else:
-                    await self._append(run_id, event, payload, status=payload["phase"] if event == "activity" else None)
-                if event == "questions":
-                    waiting = True
-                elif event == "end":
-                    outcome = payload
-            if waiting:
-                await self._activity(run_id, "awaiting_answer", "Waiting for your answer.")
+                    await self._append(run_id, event, payload)
+                    if event == "end":
+                        outcome = payload
+            await control.wait()
+            if questions is not None and not control.finishing:
+                await self._append(run_id, "questions", questions, status="awaiting_answer")
                 return
-            if outcome.get("status") == "empty":
-                await self._activity(run_id, "completed", outcome.get("message") or "No postings matched the search.")
+            if outcome.get("status") == "empty" or (control.finishing and outcome.get("status") != "retrieved"):
+                message = "No postings had been reviewed." if control.finishing else "No postings matched the search."
+                await self._activity(run_id, "completed", outcome.get("message") or message)
                 return
             if outcome.get("status") not in {"retrieved", "empty"}:
                 await self._activity(run_id, "failed", outcome.get("message") or "The search could not be completed.")
@@ -256,13 +299,16 @@ class RunService:
             except psycopg.Error:
                 logger.error("Could not persist failure for run %s", run_id)
         finally:
+            run_control.reset(control_token)
             run_model_budget.reset(budget_token)
             logger.info("Run %s estimated GPT-5 cost: $%.4f", run_id, budget.estimated_usd)
             async with self._changed:
                 self._tasks.pop(run_id, None)
+                self._controls.pop(run_id, None)
                 self._changed.notify_all()
 
     async def _complete_analysis(self, run_id: UUID) -> None:
+        control = self._controls[run_id]
         report = None
         outcome: dict = {}
         request = AnalyseRetrieval(threadId=run_id, analyse=True)
@@ -272,7 +318,9 @@ class RunService:
             elif event == "end":
                 outcome = payload
             elif event == "activity":
-                await self._append(run_id, event, payload, status=payload["phase"])
+                async with control.lock:
+                    if control.ready.is_set() and (not control.finishing or payload["phase"] == "summarizing"):
+                        await self._append(run_id, event, payload, status=payload["phase"])
             elif event in {"job", "job_excluded", "skill", "skills"}:
                 await self._append(run_id, event, payload)
 
@@ -288,7 +336,12 @@ class RunService:
             message = f"The brief covers {reviewed} of {report['postingCount']} retrieved postings."
         await self._activity(run_id, "completed", message)
 
-    async def events(self, run_id: UUID, last_id: int) -> AsyncIterator[StoredEvent]:
+    async def events(self, run_id: UUID, last_id: int) -> AsyncIterator[StoredEvent | None]:
+        # Replay a snapshot, then signal that subsequent events are live.
+        for item in await asyncio.to_thread(self.store.after, run_id, last_id):
+            last_id = item.id
+            yield item
+        yield None
         while True:
             async with self._changed:
                 batch = await asyncio.to_thread(self.store.after, run_id, last_id)

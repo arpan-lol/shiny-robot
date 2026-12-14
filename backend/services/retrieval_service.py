@@ -26,6 +26,7 @@ from backend.services.employer_feeds import country_code
 from backend.services.job_source import JobPage, JobSource
 from backend.services.model_service import azure_response_headers
 from backend.services.model_budget import prepare_model_call, run_model_budget
+from backend.services.run_control import continue_retrieval
 from backend.services.parallel_search import SearchProvider, fetch_parallel, has_search_capacity
 from backend.services.posting_merge import PostingMerge
 from backend.services.prompts.search import SEARCH_INSTRUCTIONS
@@ -189,6 +190,8 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider], d
                 writer(payload)
 
         while can_review_more(plan, len(merge.jobs), len(reviewed)) and has_search_capacity(providers, cohorts, progress):
+            if not await continue_retrieval():
+                break
             before = len(merge.jobs)
             results = await fetch_parallel(providers, keywords, cohorts, progress, accept_page)
             for provider, result in zip(providers, results, strict=True):
@@ -199,6 +202,8 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider], d
                 "keywords": keywords, "targetPostings": plan.target_postings,
                 "uniqueBefore": before, "uniqueAfter": len(merge.jobs), "progress": progress,
             })
+            if not await continue_retrieval():
+                break
             if len(merge.jobs) == before or model is None:
                 continue
             try:
@@ -226,8 +231,19 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider], d
                 review_stopped = True
                 break
 
+        finishing_early = not await continue_retrieval()
+        if finishing_early:
+            review_stopped = True
+            pending = merge.jobs.keys() - attempted
+            if pending:
+                evidence.append(Extraction(
+                    skills=[], pay=[], batch_has_postings=False, failed_posting_ids=sorted(pending),
+                ))
+            attempted.update(pending)
         count = len(merge.jobs)
-        if count:
+        if finishing_early and not reviewed:
+            status = "empty"
+        elif count:
             status = "retrieved"
         else:
             status = "empty" if successful else "failed"
@@ -260,6 +276,8 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider], d
         }
 
     async def search(state: RetrievalState) -> RetrievalState:
+        if not await continue_retrieval():
+            return {"questions": [], "outcome": _outcome("empty", message="No postings had been reviewed.")}
         providers = selected_providers(state)
         if not providers:
             return {"questions": [], "outcome": _outcome("unavailable", message=public_errors.SERVICE_UNAVAILABLE)}
