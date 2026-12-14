@@ -27,6 +27,8 @@ export function isPlottableAnnualObservation(item: AnnualPayObservation) {
 export default function AnnualPayChart({ currency, observations, postings, openPosting }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dragOrigin = useRef<{ clientX: number; scrollLeft: number } | null>(null);
   const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
   const [transform, setTransform] = useState<ZoomTransform>(zoomIdentity);
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
@@ -56,17 +58,31 @@ export default function AnnualPayChart({ currency, observations, postings, openP
       .translateExtent([[left, top], [width, bottom]])
       .scaleExtent([1, Infinity])
       .filter((event) => event.type === 'wheel'
-        ? Boolean(event.ctrlKey || event.metaKey)
-        : event.type === 'touchstart' || (event.type === 'touchmove' && 'touches' in event && event.touches.length > 1))
-      .on('zoom', (event) => setTransform(event.transform));
+        ? !event.shiftKey && (event.deltaY !== 0 || event.deltaX === 0)
+        : event.type === 'mousedown' ? event.button === 0
+          : event.type === 'touchstart' ? 'touches' in event && event.touches.length > 1
+            : event.type === 'touchmove' && 'touches' in event && event.touches.length > 1)
+      .on('start', (event) => {
+        if (event.sourceEvent?.type === 'mousedown') dragOrigin.current = { clientX: event.sourceEvent.clientX, scrollLeft: scrollRef.current?.scrollLeft ?? 0 };
+      })
+      .on('zoom', (event) => {
+        setTransform(event.transform);
+        if (dragOrigin.current && event.sourceEvent?.type === 'mousemove' && scrollRef.current) {
+          scrollRef.current.scrollLeft = dragOrigin.current.scrollLeft - (event.sourceEvent.clientX - dragOrigin.current.clientX);
+        }
+      })
+      .on('end', (event) => { if (event.sourceEvent?.type === 'mouseup') dragOrigin.current = null; });
+    const defaultConstrain = behavior.constrain();
+    behavior.constrain((current, extent, translateExtent) => {
+      const fixedX = zoomIdentity.translate(0, current.y).scale(current.k);
+      const bounded = defaultConstrain(fixedX, extent, translateExtent);
+      return zoomIdentity.translate(0, bounded.y).scale(bounded.k);
+    });
     zoomRef.current = behavior;
     select(svg).call(behavior).on('dblclick.zoom', null);
     return () => { select(svg).on('.zoom', null); zoomRef.current = null; };
   }, [left, width]);
 
-  const zoomBy = (factor: number) => {
-    if (svgRef.current && zoomRef.current) select(svgRef.current).call(zoomRef.current.scaleBy, factor, [left + (width - left) / 2, bottom]);
-  };
   const resetZoom = () => {
     if (svgRef.current && zoomRef.current) select(svgRef.current).call(zoomRef.current.transform, zoomIdentity);
     setTooltip(null);
@@ -97,11 +113,6 @@ export default function AnnualPayChart({ currency, observations, postings, openP
   return <section className="annual-pay-group" aria-labelledby={`annual-pay-${encodeURIComponent(currency)}`}>
     <div className="annual-pay-heading">
       <h3 id={`annual-pay-${encodeURIComponent(currency)}`}>{currency} per year</h3>
-      {valid.length > 0 && <div className="annual-pay-zoom-controls" role="group" aria-label="Pay chart zoom">
-        <button type="button" aria-label="Zoom in vertically" title="Zoom in" onClick={() => zoomBy(1.5)}>+</button>
-        <button type="button" aria-label="Zoom out vertically" title="Zoom out" onClick={() => zoomBy(1 / 1.5)} disabled={transform.k <= 1}>−</button>
-        <button type="button" onClick={resetZoom} disabled={transform.k === 1}>Reset</button>
-      </div>}
     </div>
     {valid.length > 0 && <>
       <ul className="annual-pay-legend" aria-label="Pay mark legend">
@@ -109,8 +120,11 @@ export default function AnnualPayChart({ currency, observations, postings, openP
         {valid.some(({ estimated }) => estimated) && <li><span className="annual-pay-symbol is-estimated" aria-hidden="true" />Estimated annual amount</li>}
       </ul>
       <div className="annual-pay-host" ref={hostRef}>
-        <div className="annual-pay-scroll" onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
-          <svg ref={svgRef} className="annual-pay-svg" role="group" aria-label={`Annual advertised pay in ${currency} by job posting. Use the zoom controls, pinch, or hold Control or Command while scrolling to zoom vertically.`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} xmlns="http://www.w3.org/2000/svg">
+        <div className="annual-pay-scroll" ref={scrollRef} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+          <svg ref={svgRef} className="annual-pay-svg" role="group" tabIndex={0} aria-label={`Annual advertised pay in ${currency} by job posting. Drag to move the pay scale; scroll to zoom; pinch on touch screens; press Home to restore the full view and use arrow keys to move the scale.`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} xmlns="http://www.w3.org/2000/svg" onKeyDown={(event) => {
+            if (event.key === 'Home') { event.preventDefault(); resetZoom(); }
+            else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); if (svgRef.current && zoomRef.current) select(svgRef.current).call(zoomRef.current.translateBy, 0, (event.key === 'ArrowUp' ? 1 : -1) * (bottom - top) / 6); }
+          }}>
             <defs><clipPath id={`annual-pay-clip-${encodeURIComponent(currency)}`}><rect x={left} y={top} width={width - left} height={bottom - top} /></clipPath></defs>
             {ticks.map((tick) => <line className="annual-pay-gridline" key={tick} x1={left} x2={width} y1={yScale(tick)} y2={yScale(tick)} />)}
             <g clipPath={`url(#annual-pay-clip-${encodeURIComponent(currency)})`}>
@@ -125,11 +139,12 @@ export default function AnnualPayChart({ currency, observations, postings, openP
                 const plottedY = yScale(value);
                 return <g className={`annual-pay-mark is-${item.kind}${item.estimated ? ' is-estimated' : ''}`} key={item.jobId}
                   role="graphics-symbol" tabIndex={0} aria-label={label} aria-describedby={tooltip?.observation.jobId === item.jobId ? `annual-pay-tooltip-${encodeURIComponent(currency)}` : undefined}
+                  onClick={() => openPosting?.(item.jobId, item.quote)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openPosting?.(item.jobId, item.quote); } }}
                   onPointerEnter={(event) => showTooltip(item, event.currentTarget, event)} onPointerMove={(event) => showTooltip(item, event.currentTarget, event)} onPointerLeave={() => setTooltip(null)}
                   onFocus={(event) => showTooltip(item, event.currentTarget)} onBlur={() => setTooltip(null)}>
-                  {item.kind === 'range' && <><line x1={x} x2={x} y1={yScale(high)} y2={yScale(low)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={yScale(high)} y2={yScale(high)} /><line className="annual-pay-cap" x1={x - 7} x2={x + 7} y1={yScale(low)} y2={yScale(low)} /></>}
+                  {item.kind === 'range' && <><rect className="annual-pay-range" x={x - 4} y={yScale(high)} width="8" height={Math.max(0, yScale(low) - yScale(high))} /><rect className="annual-pay-hit-area" x={x - 12} y={(yScale(high) + yScale(low)) / 2 - Math.max(14, yScale(low) - yScale(high)) / 2} width="24" height={Math.max(14, yScale(low) - yScale(high))} /></>}
                   {item.kind === 'fixed' && <circle cx={x} cy={yScale(low)} r="5" />}
-                  <circle className="annual-pay-hit-area" cx={x} cy={yScale(value)} r="10" />
+                  {item.kind !== 'range' && <circle className="annual-pay-hit-area" cx={x} cy={yScale(value)} r="10" />}
                   {item.kind === 'minimum' && <path d={`M ${x} ${plottedY - 3} l 3 6 h -6 z`} />}
                   {item.kind === 'maximum' && <path d={`M ${x - 3} ${plottedY - 3} h 6 l -3 6 z`} />}
                   {item.kind === 'midpoint' && <path d={`M ${x} ${yScale(low) - 5} l 5 5 -5 5 -5 -5 z`} />}

@@ -178,6 +178,9 @@
 .finding-row-sources .source-citation { flex: 0 1 auto; margin: 0; }
 .finding-sources-more { display: inline-flex; min-height: 1.7rem; flex: 0 0 auto; align-items: center; justify-content: center; padding: .15rem .55rem; border: 1px solid var(--run-line); border-radius: 999px; background: #fff; color: #46536c; font: inherit; font-size: .73rem; font-weight: 650; cursor: pointer; }
 .finding-sources-more:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
+.finding-row-sources .finding-sources-more, .finding-row-sources + .citation-measure .finding-sources-more { min-height: 0; padding: .15rem .1rem; border: 0; border-radius: 0; background: transparent; color: var(--run-blue); font-size: .8rem; font-weight: 680; letter-spacing: -.055em; line-height: 1; }
+.finding-row-sources .finding-sources-more { animation: queue-arrive var(--queue-motion-ms) ease-out both; }
+.finding-row-sources .finding-sources-more:hover { background: transparent; }
 .report-finding { margin-block: .9rem; }
 .report-finding h4 { margin: 0; }
 .report-count { margin-top: .2rem !important; color: var(--run-muted); font-size: .78rem; }
@@ -194,9 +197,6 @@
 .source-citation:hover { border-color: #9bb1ee; background: var(--run-blue-soft); }
 .pay-guidance { max-width: 82ch; margin: .2rem 0 1rem; color: #35425a; font-size: 1.08rem; font-weight: 520; line-height: 1.65; white-space: pre-line; text-wrap: pretty; }
 .pay-disclosure-line { margin-top: .35rem; color: #46536c; font-size: .88rem; }
-button.pay-disclosure-line { display: inline-flex; align-items: center; gap: .25rem; padding: 0; border: 0; background: transparent; color: var(--run-blue); font: inherit; font-size: .88rem; cursor: pointer; }
-button.pay-disclosure-line:hover { text-decoration: underline; text-underline-offset: .2em; }
-.pay-disclosure-line svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .job-description-copy { margin: 0; padding: .9rem 1rem; border: 1px solid #e2e7ef; border-radius: .85rem; background: var(--run-paper); color: var(--run-ink); font: inherit; font-size: .9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 7px rgb(23 39 68 / 5%), 0 1px 2px rgb(23 39 68 / 4%); }
 .posting-evidence-mark { background: #ffe57a; color: inherit; }
 .posting-evidence-link { position: relative; z-index: 1; color: inherit; text-decoration: none; }

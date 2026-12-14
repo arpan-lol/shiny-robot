@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AnnualPayObservation, MarketAnalysis } from '../services/sse.service';
-import AnnualPayChart, { isPlottableAnnualObservation } from './AnnualPayChart';
+import AnnualPayChart from './AnnualPayChart';
 import './run-workspace.css';
 
 export type RunPosting = {
@@ -418,26 +418,9 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
       const reviewedCount = analysis.salary.disclosure?.reviewedPostingCount ?? analysis.reviewedPostingCount ?? postings.length;
       const byCurrency = new Map<string, AnnualPayObservation[]>();
       annualObservations.forEach((observation) => byCurrency.set(observation.currency, [...(byCurrency.get(observation.currency) ?? []), observation]));
-      const plottedIds = new Set([...byCurrency.values()].flatMap((items) => items.filter(isPlottableAnnualObservation).map(({ jobId }) => jobId)));
-      const offChartDisclosureEvidence = (analysis.salary.disclosure?.evidence ?? []).filter(({ jobId }) => !plottedIds.has(jobId));
       const disclosureText = `${disclosedCount} of ${reviewedCount} ads disclosed pay`;
-      const offChartIds = new Set(offChartDisclosureEvidence.map(({ jobId }) => jobId));
-      const offChartPostings = openPosting ? postings.filter(({ id }) => offChartIds.has(id)) : [];
-      const openOffChartDisclosures = () => {
-        if (offChartPostings.length === 1) {
-          const { id } = offChartPostings[0];
-          const quote = offChartDisclosureEvidence.find(({ jobId }) => jobId === id)?.quote;
-          openPosting?.(id, quote, findingId('disclosure', 0));
-        } else {
-          onShowSources(offChartPostings, 'pay disclosures outside the chart');
-        }
-      };
       return <section className="run-report-group pay-report"><h2>Pay</h2>
-        {reviewedCount > 0 && (offChartPostings.length > 0
-          ? <button id={findingId('disclosure', 0)} className="pay-disclosure-line" type="button" aria-haspopup="dialog" aria-label={`${disclosureText}. View ${offChartPostings.length} ${offChartPostings.length === 1 ? 'disclosure' : 'disclosures'} outside the chart`} onClick={openOffChartDisclosures}>
-            {disclosureText}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg>
-          </button>
-          : <p id={findingId('disclosure', 0)} className="pay-disclosure-line">{disclosureText}</p>)}
+        {reviewedCount > 0 && <p id={findingId('disclosure', 0)} className="pay-disclosure-line">{disclosureText}</p>}
         {analysis.consultantBrief?.compensation?.trim() && annualObservations.length > 0 && <p className="pay-guidance">{analysis.consultantBrief.compensation}</p>}
         {[...byCurrency].map(([currency, observations]) => <AnnualPayChart key={currency} currency={currency} observations={observations} postings={postings} openPosting={openPosting} />)}
         {annualObservations.length === 0 && <p className="pay-guidance">{analysis.consultantBrief?.compensation || 'No annual pay amounts were available to plot.'}</p>}
