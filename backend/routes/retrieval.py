@@ -64,7 +64,7 @@ async def list_sources(retrieval: Retrieval):
     ]}
 
 
-async def find_run(run_id: UUID, runs: RunService) -> dict:
+async def find_run(run_id: UUID, runs: Runs) -> dict:
     try:
         return await runs.get(run_id)
     except RunNotFound:
