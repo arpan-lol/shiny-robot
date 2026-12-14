@@ -168,10 +168,26 @@ class PayDisclosure(BaseModel):
     evidence: list[JobEvidence]
 
 
+PayKind = Literal["range", "fixed", "minimum", "maximum", "midpoint"]
+
+
+class AnnualPayPoint(JobEvidence):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    currency: NonBlank
+    kind: PayKind
+    minimum: PositiveFloat | None
+    maximum: PositiveFloat | None
+    estimated: bool = False
+
+
 class SalaryBrief(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
     status: Literal["comparable", "insufficient"]
     groups: list[SalaryGroup]
     disclosure: PayDisclosure | None = None
+    annual_observations: list[AnnualPayPoint] = Field(default_factory=list, alias="annualObservations")
 
 
 class HiringDifficulty(BaseModel):
@@ -273,10 +289,10 @@ class AnalysisBrief(BaseModel):
     posting_count: int = Field(alias="postingCount")
     reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank
+    market_perspective: str | None = Field(default=None, alias="marketPerspective")
     job_description: str | None = Field(default=None, alias="jobDescription")
     consultant_brief: ConsultantBrief | None = Field(default=None, alias="consultantBrief")
     skills: list[ReportFinding]
-    hiring_patterns: list[ReportFinding] = Field(alias="hiringPatterns")
     report_dimensions: ReportDimensions | None = Field(default=None, alias="reportDimensions")
     salary: SalaryBrief
     recommendations: Recommendations | None = None
