@@ -49,9 +49,10 @@ export interface PayDisclosure {
 export interface ReportDimensions {
   workArrangements: Array<{ label: string; postingCount: number; evidence: AnalysisEvidence[] }>;
   qualifications: Array<{ label: string; requiredPostingCount: number; preferredPostingCount: number; requiredEvidence: AnalysisEvidence[]; preferredEvidence: AnalysisEvidence[] }>;
+  experienceByRoleLevel?: Array<{ level: string; postingCount: number; minimumYears: number; medianYears: number; maximumYears: number; evidence: AnalysisEvidence[] }>;
 }
 export interface MarketAnalysis {
-  postingCount: number; brief: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
+  postingCount: number; brief: string; jobDescription?: string; skills: AnalysisFinding[]; hiringPatterns: AnalysisFinding[];
   salary: { status: 'comparable' | 'insufficient'; groups: SalaryGroup[]; disclosure?: PayDisclosure | null };
   reviewedPostingCount?: number;
   reportDimensions?: ReportDimensions;

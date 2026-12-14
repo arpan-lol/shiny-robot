@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from itertools import combinations
+from math import isfinite
 from random import random
-from statistics import quantiles
+from statistics import median, quantiles
 from typing import Literal
 from urllib.parse import quote as url_quote
 
@@ -40,6 +41,7 @@ from backend.types.retrieval import (
     ConsultantBrief,
     EmployerDemand,
     EvidenceConfidence,
+    ExperienceByRoleLevel,
     Finding,
     HiringDifficulty,
     HiringOutlook,
@@ -90,6 +92,11 @@ class PayObservation(JobEvidence):
     maximum: PositiveFloat
 
 
+class ExperienceObservation(JobEvidence):
+    level: NonBlank
+    minimum_years: float = Field(ge=0, allow_inf_nan=False)
+
+
 class Extraction(BaseModel):
     skills: list[Finding]
     hiring_patterns: list[Finding]
@@ -98,6 +105,7 @@ class Extraction(BaseModel):
     work_arrangements: list[Finding] = Field(default_factory=list)
     required_qualifications: list[Finding] = Field(default_factory=list)
     preferred_qualifications: list[Finding] = Field(default_factory=list)
+    experience_requirements: list[ExperienceObservation] = Field(default_factory=list)
     broader_keywords: NonBlank | None = None
     more_evidence_reason: NonBlank | None = None
     search_keywords: NonBlank | None = None
@@ -121,6 +129,11 @@ class WorkArrangementArguments(BaseModel):
     evidence: list[EvidenceArguments]
 
 
+class ExperienceArguments(EvidenceArguments):
+    level: str
+    minimum_years: float
+
+
 class PayArguments(EvidenceArguments):
     currency: str
     period: PayPeriod
@@ -142,6 +155,7 @@ class ExtractionArguments(BaseModel):
     work_arrangements: list[WorkArrangementArguments]
     required_qualifications: list[FindingArguments]
     preferred_qualifications: list[FindingArguments]
+    experience_requirements: list[ExperienceArguments]
     outlook: OutlookArguments | None
     broader_keywords: str | None
     more_evidence_reason: str | None
@@ -156,6 +170,7 @@ def record_evidence(
     work_arrangements: list[WorkArrangementArguments],
     required_qualifications: list[FindingArguments],
     preferred_qualifications: list[FindingArguments],
+    experience_requirements: list[ExperienceArguments],
     outlook: OutlookArguments | None,
     broader_keywords: str | None,
     more_evidence_reason: str | None,
@@ -182,6 +197,39 @@ def _valid_pay(observation: PayObservation, jobs: dict[str, dict]) -> bool:
         and observation.minimum <= observation.maximum
         and re.fullmatch(r"[A-Za-z]{3}", observation.currency) is not None
     )
+
+
+_RUPEE_AMOUNT = r"(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?"
+_ADVERTISED_PAY_PREFIX = r"(?:base\s+)?(?:pay|salary)(?:\s+budget)?\s*:?\s*"
+_INR_PAY_RANGE = re.compile(
+    rf"{_ADVERTISED_PAY_PREFIX}(?:₹|INR\s*)(?P<minimum>{_RUPEE_AMOUNT})\s*"
+    rf"(?:[-–—]|to)\s*(?:₹|INR\s*)?(?P<maximum>{_RUPEE_AMOUNT})\s*"
+    r"(?:a|per|/)\s*(?P<period>hour|day|week|month|year)\.?\s*",
+    re.IGNORECASE,
+)
+_LPA_PAY_RANGE = re.compile(
+    rf"{_ADVERTISED_PAY_PREFIX}(?:₹\s*)?(?P<minimum>{_RUPEE_AMOUNT})(?:\s*LPA)?\s*"
+    rf"(?:[-–—]|to)\s*(?:₹\s*)?(?P<maximum>{_RUPEE_AMOUNT})\s*LPA\.?\s*",
+    re.IGNORECASE,
+)
+_RUPEES_PER_LAKH = 100_000
+
+
+def _recover_explicit_pay(citation: JobEvidence, job: dict) -> PayObservation | None:
+    quote = citation.quote.strip().strip("*").strip()
+    match = _INR_PAY_RANGE.fullmatch(quote)
+    multiplier, period = 1, match["period"].lower() if match else "year"
+    if not match and any(area == "IN" or area.endswith(", IN") for area in job.get("cohorts", [])):
+        match = _LPA_PAY_RANGE.fullmatch(quote)
+        multiplier = _RUPEES_PER_LAKH
+    if not match:
+        return None
+    lower = float(match["minimum"].replace(",", "")) * multiplier
+    upper = float(match["maximum"].replace(",", "")) * multiplier
+    if 0 < lower <= upper < float("inf"):
+        return PayObservation(jobId=citation.job_id, quote=citation.quote, currency="INR", period=period,
+                              minimum=lower, maximum=upper)
+    return None
 
 
 def _employer_names(jobs: Iterable[dict]) -> set[str]:
@@ -306,9 +354,24 @@ def _report_dimensions(extractions: list[Extraction], reviewed: dict[str, dict])
             preferredEvidence=preferred_evidence,
         ))
     comparisons.sort(key=lambda row: (-row.required_posting_count, -row.preferred_posting_count, row.label.casefold()))
-    if not arrangements and not comparisons:
+    years_by_level: dict[str, dict[str, ExperienceObservation]] = defaultdict(dict)
+    for batch in extractions:
+        for item in batch.experience_requirements:
+            if item.job_id in reviewed:
+                years_by_level[item.level.casefold()].setdefault(item.job_id, item)
+    experience = []
+    for postings in years_by_level.values():
+        observations = list(postings.values())
+        years = [item.minimum_years for item in observations]
+        experience.append(ExperienceByRoleLevel(
+            level=observations[0].level, postingCount=len(years),
+            minimumYears=min(years), medianYears=median(years), maximumYears=max(years),
+            evidence=[JobEvidence(jobId=item.job_id, quote=item.quote) for item in observations],
+        ))
+    experience.sort(key=lambda item: (-item.posting_count, item.level.casefold()))
+    if not arrangements and not comparisons and not experience:
         return None
-    return ReportDimensions(workArrangements=arrangements, qualifications=comparisons)
+    return ReportDimensions(workArrangements=arrangements, qualifications=comparisons, experienceByRoleLevel=experience)
 
 
 def _salary(
@@ -324,6 +387,12 @@ def _salary(
         if _valid_pay(observation, jobs):
             observations[(observation.currency.upper(), observation.period)][observation.job_id].append(observation)
             disclosed[observation.job_id] = JobEvidence(jobId=observation.job_id, quote=observation.quote)
+    normalized_ids = {job_id for postings in observations.values() for job_id in postings}
+    for job_id, citation in disclosed.items():
+        if job_id in normalized_ids:
+            continue
+        if observation := _recover_explicit_pay(citation, jobs[job_id]):
+            observations[(observation.currency, observation.period)][job_id].append(observation)
 
     groups = []
     for (currency, period), postings in sorted(observations.items()):
@@ -458,6 +527,16 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
     patterns = _verify_findings(args.hiring_patterns, batch)
     pay = []
     disclosures = []
+    experience = []
+    for candidate in args.experience_requirements:
+        if not isfinite(candidate.minimum_years):
+            continue
+        try:
+            observation = ExperienceObservation.model_validate(candidate.model_dump())
+        except ValidationError:
+            continue
+        if _matches_source(observation, batch) and _resolve_citation(observation, batch):
+            experience.append(observation)
     for candidate in args.pay_disclosures:
         try:
             citation = JobEvidence.model_validate(candidate.model_dump())
@@ -483,6 +562,7 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
         work_arrangements=_verify_findings(args.work_arrangements, batch),
         required_qualifications=_verify_findings(args.required_qualifications, batch),
         preferred_qualifications=_verify_findings(args.preferred_qualifications, batch),
+        experience_requirements=experience,
         outlook=_verified_outlook(args.outlook, batch),
         batch_has_postings=bool(batch),
         broader_keywords=suggestion if isinstance(suggestion, str) and suggestion.strip() else None,
@@ -1017,6 +1097,56 @@ def _consultant_markdown(report: ConsultantBrief) -> list[str]:
     return sections
 
 
+def _job_description(brief: AnalysisBrief, role: str, work_arrangement: str | None = None) -> str:
+    title = display_role(role) or "Job title"
+    markets = brief.run_notes.markets if brief.run_notes else []
+    location = ", ".join(country_name(market) for market in markets)
+    location = f"[Confirm hiring location within {location}]" if location else "[City or eligible remote locations]"
+    arrangement = work_arrangement or "[Remote, hybrid, or on-site]"
+    qualifications = brief.report_dimensions.qualifications if brief.report_dimensions else []
+    required = [item.label for item in qualifications if item.required_posting_count]
+    required_keys = {label.casefold() for label in required}
+    preferred = [
+        item.label for item in qualifications if item.preferred_posting_count and item.label.casefold() not in required_keys
+    ]
+    lead_skills = [item.label for item in _leading_findings(brief.skills)]
+    if not preferred:
+        excluded = required_keys | {label.casefold() for label in lead_skills}
+        alternatives = [item for item in brief.skills if item.label.casefold() not in excluded]
+        preferred = [item.label for item in _leading_findings(alternatives)]
+
+    opening = f"We’re hiring for a {title} role on [team name]. You’ll own [what this hire will deliver and who it serves]."
+    responsibilities = ["- Set the approach for your work, agree how success will be measured, and deliver it with the teams involved."]
+    if lead_skills:
+        examples = ", ".join(lead_skills)
+        responsibilities.append(f"- Use {examples} to deliver [the main project or workflow for this hire].")
+    responsibilities.append("- Share decisions and results with the people who depend on the work. Use their feedback to improve it.")
+
+    sections = [
+        title,
+        "\n".join((
+            "Company: [Company name]",
+            f"Location: {location}",
+            f"Work arrangement: {arrangement}",
+            "Base pay: [Approved range, currency, and pay period]",
+        )),
+        "About the role",
+        opening,
+        "What you’ll do",
+        "\n".join(responsibilities),
+        "What you’ll need",
+        "\n".join(f"- {label}." for label in required) if required else
+        "- Experience delivering work relevant to this role. [Confirm the minimum skills and experience.]",
+    ]
+    if preferred:
+        sections.extend(("Nice to have", "\n".join(f"- {label}." for label in preferred)))
+    sections.extend((
+        "How to apply",
+        "Apply at [application link] and share an example of relevant work. Tell us what you owned and what you delivered.",
+    ))
+    return "\n\n".join(sections)
+
+
 def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
     def source(evidence: JobEvidence) -> str:
         job = jobs[evidence.job_id]
@@ -1137,6 +1267,13 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
     if difficulty:
         public["hiringDifficulty"] = {**difficulty, "message": _clean_outlook_reason(difficulty["message"])}
     consultant = None
+    if not public.get("jobDescription"):
+        with suppress(ValidationError):
+            report = AnalysisBrief.model_validate(payload)
+            title = role or (report.run_notes.keywords if report.run_notes else "")
+            if not title and report.recommendations and report.recommendations.titles:
+                title = report.recommendations.titles[0].label
+            public["jobDescription"] = _job_description(report, title)
     if not public.get("consultantBrief"):
         with suppress(ValidationError):
             report = AnalysisBrief.model_validate(payload)
@@ -1323,5 +1460,6 @@ async def analyse_postings(
         markdown="",
     )
     brief.consultant_brief = _consultant_brief(brief, role, notes)
+    brief.job_description = _job_description(brief, role, state.get("request", {}).get("workArrangement"))
     brief.markdown = _markdown(brief, jobs)
     return brief, [item.model_dump(mode="json", by_alias=True) for item in extractions]

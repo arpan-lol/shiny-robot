@@ -253,6 +253,18 @@ class ReportDimensions(BaseModel):
 
     work_arrangements: list[ReportFinding] = Field(alias="workArrangements")
     qualifications: list[QualificationComparison]
+    experience_by_role_level: list["ExperienceByRoleLevel"] = Field(default_factory=list, alias="experienceByRoleLevel")
+
+
+class ExperienceByRoleLevel(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    level: NonBlank
+    posting_count: int = Field(alias="postingCount")
+    minimum_years: float = Field(alias="minimumYears")
+    median_years: float = Field(alias="medianYears")
+    maximum_years: float = Field(alias="maximumYears")
+    evidence: list[JobEvidence]
 
 
 class AnalysisBrief(BaseModel):
@@ -261,6 +273,7 @@ class AnalysisBrief(BaseModel):
     posting_count: int = Field(alias="postingCount")
     reviewed_posting_count: int | None = Field(default=None, alias="reviewedPostingCount")
     brief: NonBlank
+    job_description: str | None = Field(default=None, alias="jobDescription")
     consultant_brief: ConsultantBrief | None = Field(default=None, alias="consultantBrief")
     skills: list[ReportFinding]
     hiring_patterns: list[ReportFinding] = Field(alias="hiringPatterns")

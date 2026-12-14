@@ -22,6 +22,14 @@ citations for the same label and use at most one citation per posting per label.
   or experience explicitly marked preferred, desirable or a plus. Use the same
   short label for the same qualification across both arrays. Cite the wording
   indicating whether it is required or preferred. Omit unclassified mentions.
+- experience_requirements contains one observation per posting when it explicitly
+  states a minimum number of years of overall relevant experience for the role.
+  Use the lower endpoint when the requirement is a range. Omit maximum-only,
+  preferred-only, and tool-specific years. Use the advertised title to identify
+  the role level independently of the stated years. Use the same short label for
+  equivalent titles, for example Senior, Staff, Lead, Principal, or Manager.
+  Omit postings whose level is unspecified. The quote must include the explicit
+  experience requirement.
 Return an empty array for any of these fields with no supported observations.
 Each quote must be copied verbatim from the title or the description of its jobId.
 For pay, use advertised base pay only. Include text identifying the amount as pay,
@@ -29,6 +37,10 @@ exact numeric bounds, an unambiguous currency designation and a clearly stated
 pay period in the quote. For a single rate repeat the amount in both bounds.
 Exclude estimated, one-ended, conditional, commission, bonus and ambiguous
 amounts. Use ISO currency codes.
+For an Indian job ad, an explicit two-ended salary range in LPA means annual
+INR in lakhs. Convert it into whole rupees before recording the range. Preserve
+the original quote. Keep CTC, take-home pay, and total compensation out of the
+base-pay comparison.
 Use pay_disclosures for postings that disclose a concrete employer-advertised
 base rate or range that cannot enter pay because its currency, period or bound
 is absent or ambiguous. Cite the posting ID and exact pay text. A posting in pay
