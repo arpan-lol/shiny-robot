@@ -91,7 +91,7 @@ class PayObservation(JobEvidence):
     model_config = ConfigDict(allow_inf_nan=False)
 
     currency: NonBlank
-    period: PayPeriod
+    period: PayPeriod | None
     minimum: PositiveFloat | None
     maximum: PositiveFloat | None
     kind: PayKind = "range"
@@ -142,7 +142,7 @@ class ExperienceArguments(EvidenceArguments):
 
 class PayArguments(EvidenceArguments):
     currency: str
-    period: PayPeriod
+    period: PayPeriod | None
     minimum: float | None
     maximum: float | None
     kind: PayKind
@@ -220,7 +220,7 @@ _ADVERTISED_PAY_PREFIX = r"(?:base\s+)?(?:pay|salary)(?:\s+budget)?\s*:?\s*"
 _INR_PAY_RANGE = re.compile(
     rf"{_ADVERTISED_PAY_PREFIX}(?:(?:₹|INR)\s*)(?P<minimum>{_RUPEE_AMOUNT})\s*"
     rf"(?:[-–—]|to)\s*(?:(?:₹|INR)\s*)?(?P<maximum>{_RUPEE_AMOUNT})\s*"
-    r"(?:a|per|/)\s*(?P<period>hour|day|week|month|year)\.?\s*",
+    r"(?:(?:a|per|/)\s*(?P<period>hour|day|week|month|year))?\.?\s*",
     re.IGNORECASE,
 )
 _LPA_PAY_RANGE = re.compile(
@@ -232,7 +232,13 @@ _RUPEES_PER_LAKH = 100_000
 _INR_ONE_BOUND = re.compile(
     rf"{_ADVERTISED_PAY_PREFIX}(?P<bound>up\s+to|from|starting\s+at)\s*"
     rf"(?:(?:₹|INR)\s*)?(?P<amount>{_RUPEE_AMOUNT})\s*"
-    r"(?:(?:a|per|/)\s*(?P<period>hour|day|week|month|year)|(?P<lpa>LPA))\.?\s*",
+    r"(?:(?:a|per|/)\s*(?P<period>hour|day|week|month|year)|(?P<lpa>LPA))?\.?\s*",
+    re.IGNORECASE,
+)
+_INR_SALARY_MIDPOINT = re.compile(
+    r"(?:At [^.!?]+? we believe in pay transparency and have set the )?"
+    r"midpoint of the salary band (?:for this role )?(?:at|is)\s+"
+    rf"(?P<amount>{_RUPEE_AMOUNT})\s*INR\.?",
     re.IGNORECASE,
 )
 
@@ -241,11 +247,21 @@ def _recover_explicit_pay(citation: JobEvidence, job: dict) -> PayObservation | 
     quote = citation.quote.strip().replace("*", "")
     in_india = any(area == "IN" or area.endswith(", IN") for area in job.get("cohorts", []))
     match = _INR_PAY_RANGE.fullmatch(quote)
-    multiplier, period = 1, match["period"].lower() if match else "year"
+    multiplier = 1
+    period = match["period"].lower() if match and match["period"] else None
     if not match and in_india:
         match = _LPA_PAY_RANGE.fullmatch(quote)
         multiplier = _RUPEES_PER_LAKH
+        period = "year"
     if not match:
+        if midpoint := _INR_SALARY_MIDPOINT.fullmatch(quote):
+            value = float(midpoint["amount"].replace(",", ""))
+            if 0 < value < float("inf"):
+                return PayObservation(
+                    jobId=citation.job_id, quote=citation.quote, currency="INR", period=None,
+                    kind="midpoint", minimum=value, maximum=value,
+                )
+            return None
         bound = _INR_ONE_BOUND.fullmatch(quote)
         if not bound or not (in_india if bound["lpa"] else re.search(r"₹|\bINR\b", quote, re.IGNORECASE)):
             return None
@@ -253,8 +269,9 @@ def _recover_explicit_pay(citation: JobEvidence, job: dict) -> PayObservation | 
         if not 0 < value < float("inf"):
             return None
         upper_only = " ".join(bound["bound"].casefold().split()) == "up to"
+        period = "year" if bound["lpa"] else bound["period"]
         return PayObservation(
-            jobId=citation.job_id, quote=citation.quote, currency="INR", period=(bound["period"] or "year").lower(),
+            jobId=citation.job_id, quote=citation.quote, currency="INR", period=period.lower() if period else None,
             kind="maximum" if upper_only else "minimum",
             minimum=None if upper_only else value, maximum=value if upper_only else None,
         )
@@ -267,8 +284,9 @@ def _recover_explicit_pay(citation: JobEvidence, job: dict) -> PayObservation | 
 
 
 def _annual_pay(observation: PayObservation) -> AnnualPayPoint | None:
-    multiplier = {"year": 1, "month": 12, "week": 52}.get(observation.period)
-    estimated = False
+    period_assumed = observation.period is None
+    multiplier = {"year": 1, "month": 12, "week": 52}.get(observation.period or "year")
+    estimated = period_assumed
     if observation.period == "hour":
         multiplier = 52 * (observation.hours_per_week or PAY_HOURS_PER_WEEK)
         estimated = observation.hours_per_week is None
@@ -285,6 +303,7 @@ def _annual_pay(observation: PayObservation) -> AnnualPayPoint | None:
         jobId=observation.job_id, quote=observation.quote,
         currency=observation.currency.upper(), kind=observation.kind,
         minimum=lower, maximum=upper, estimated=estimated,
+        periodAssumed=True if period_assumed else None,
     )
 
 
@@ -495,7 +514,12 @@ def _annual_pay_summary(
         candidates = complete or points
         if len({(point.kind, point.minimum, point.maximum) for point in candidates}) == 1:
             annual.append(candidates[0])
+    return annual, _annual_pay_groups(annual, jobs)
 
+
+def _annual_pay_groups(
+    annual: list[AnnualPayPoint], jobs: dict[str, dict] | None = None,
+) -> list[SalaryGroup]:
     by_currency: dict[str, list[AnnualPayPoint]] = defaultdict(list)
     for point in annual:
         if point.kind in {"range", "fixed"}:
@@ -514,19 +538,33 @@ def _annual_pay_summary(
             lowerBoundDistribution=_distribution(lower),
             upperBoundDistribution=_distribution(upper),
         ))
-    return annual, groups
+    return groups
 
 
-def _saved_annual_salary(salary: SalaryBrief, notes: RunNotes | None) -> SalaryBrief:
-    if salary.annual_observations or salary.disclosure is None:
+def _saved_annual_salary(salary: SalaryBrief, notes: RunNotes | None, *, legacy: bool) -> SalaryBrief:
+    if salary.disclosure is None:
         return salary
+    existing_postings = {point.job_id for point in salary.annual_observations}
     observations = []
     for citation in salary.disclosure.evidence:
+        if citation.job_id in existing_postings:
+            continue
         if item := _recover_explicit_pay(citation, {"cohorts": notes.markets if notes else []}):
-            observations.append(item)
+            if legacy or item.period is None:
+                observations.append(item)
     if not observations:
         return salary
-    annual, groups = _annual_pay_summary(observations)
+    recovered, groups = _annual_pay_summary(observations)
+    if not recovered:
+        return salary
+    annual = [*salary.annual_observations, *recovered]
+    if not legacy:
+        changed_currencies = {point.currency for point in recovered if point.kind in {"range", "fixed"}}
+        if not changed_currencies:
+            return salary.model_copy(update={"annual_observations": annual})
+        groups = [group for group in salary.groups if group.currency not in changed_currencies]
+        groups.extend(_annual_pay_groups([point for point in annual if point.currency in changed_currencies]))
+        groups.sort(key=lambda group: group.currency)
     disclosure = salary.disclosure.model_copy(update={
         "comparable_posting_count": len({item.job_id for group in groups for item in group.evidence}),
     })
@@ -1326,14 +1364,17 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
     summary = public.get("brief", "")
     perspective = public.get("marketPerspective")
     consultant = None
+    pay_groups_changed = False
     is_saved_format = report is not None and "annualObservations" not in (payload.get("salary") or {})
     if report is not None:
         notes = report.run_notes
         title = role or (notes.keywords if notes else "")
         if not title and report.recommendations and report.recommendations.titles:
             title = report.recommendations.titles[0].label
-        if is_saved_format:
-            report.salary = _saved_annual_salary(report.salary, notes)
+        salary = _saved_annual_salary(report.salary, notes, legacy=is_saved_format)
+        pay_groups_changed = salary.groups != report.salary.groups
+        if is_saved_format or salary is not report.salary:
+            report.salary = salary
             public["salary"] = report.salary.model_dump(mode="json", by_alias=True, exclude_none=True)
         if notes and (is_saved_format or not perspective):
             summary = _summary(title, notes, reviewed_count=report.reviewed_posting_count)
@@ -1345,6 +1386,9 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
         if not public.get("consultantBrief") or is_saved_format:
             consultant = _consultant_brief(report, title, notes)
             public["consultantBrief"] = consultant.model_dump(mode="json")
+        elif pay_groups_changed and report.consultant_brief:
+            compensation = _consultant_brief(report, title, notes).compensation
+            public["consultantBrief"] = {**public["consultantBrief"], "compensation": compensation}
     outlook = public.get("hiringOutlook")
     if outlook:
         reason = _clean_outlook_reason(outlook["reason"]) or "A directional outlook could not be supported."
@@ -1371,8 +1415,16 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
             markdown,
         )
         markdown = _clean_outlook_reason(markdown)
-        if consultant and is_saved_format and report is not None:
+        if consultant and is_saved_format:
             markdown = re.sub(r"(?ms)^## Market activity\n.*?(?=^## Insights|\Z)", "", markdown)
+        if pay_groups_changed and not is_saved_format:
+            compensation = public["consultantBrief"]["compensation"]
+            markdown = re.sub(
+                r"(?ms)^## Compensation\n.*?(?=^## |\Z)",
+                lambda _match: "## Compensation\n\n" + _markdown_text(compensation) + "\n\n",
+                markdown,
+            )
+        if (is_saved_format or pay_groups_changed) and report is not None:
             target = "### Advertised pay\n"
             disclosure = report.salary.disclosure
             pay_summary = []
@@ -1385,7 +1437,14 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
                 if group.lower_bound_distribution and group.upper_bound_distribution:
                     pay_summary.append(_distribution_text("Lower bound", group.lower_bound_distribution))
                     pay_summary.append(_distribution_text("Upper bound", group.upper_bound_distribution))
-            markdown = re.sub(r"(?ms)^### Advertised pay\n.*?(?=^## |\Z)", lambda _match: target + "\n" + "\n\n".join(pay_summary) + "\n\n", markdown)
+
+            def saved_pay_section(match: re.Match[str]) -> str:
+                citations = []
+                if not is_saved_format:
+                    citations = re.findall(r"(?m)^(?:- |  > ).*(?:\n\n?  > .*)*", match[0])
+                return target + "\n" + "\n\n".join([*pay_summary, *citations]) + "\n\n"
+
+            markdown = re.sub(r"(?ms)^### Advertised pay\n.*?(?=^#{2,3} |\Z)", saved_pay_section, markdown)
         if consultant and "## Insights" in markdown:
             markdown = markdown.replace("## Insights", "\n\n".join(_consultant_markdown(consultant)) + "\n\n## Insights", 1)
         public["markdown"] = markdown.rstrip() + "\n"

@@ -176,9 +176,10 @@ class AnnualPayPoint(JobEvidence):
 
     currency: NonBlank
     kind: PayKind
-    minimum: PositiveFloat | None
-    maximum: PositiveFloat | None
+    minimum: PositiveFloat | None = None
+    maximum: PositiveFloat | None = None
     estimated: bool = False
+    period_assumed: bool | None = Field(default=None, alias="periodAssumed")
 
 
 class SalaryBrief(BaseModel):

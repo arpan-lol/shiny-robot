@@ -28,13 +28,18 @@ citations for the same label and use at most one citation per posting per label.
   experience requirement.
 Return an empty array for any of these fields with no supported observations.
 Each quote must be copied verbatim from the title or the description of its jobId.
-Record employer-advertised pay with the quoted currency and period. Include
-every clear amount with its posting ID. Set kind to range for two endpoints,
-fixed for a single exact rate, minimum for “from”, maximum for “up to”, and
+Record employer-advertised pay with the quoted currency and period. Quote the
+full pay statement, including the currency and time basis when provided. Set
+period to null when the ad gives no time basis. The service treats those amounts
+as estimated annual pay. Include every clear amount with its posting ID.
+Set kind to range for two endpoints, fixed for a single exact rate,
+minimum for “from”, maximum for “up to”, and
 midpoint when the employer calls it a midpoint. Repeat the amount in both bounds
 for fixed and midpoint. Leave the unstated bound null for minimum and maximum.
 For hourly and daily rates include the advertised hours_per_week or
-days_per_week only when stated, otherwise null. Use ISO currency codes.
+days_per_week only when stated, otherwise null. Use ISO currency codes. A
+currency symbol shared by multiple currencies is ambiguous without other
+currency wording in the pay statement.
 Keep estimates, commission, bonuses, and ambiguous compensation type out of
 the base pay analysis.
 For an Indian job ad, an explicit two-ended salary range in LPA means annual
@@ -42,9 +47,10 @@ INR in lakhs. Convert it into whole rupees before recording the range. Preserve
 the original quote. Keep CTC, take-home pay, and total compensation out of the
 base-pay comparison.
 Use pay_disclosures for postings that disclose a concrete employer-advertised
-amount that cannot enter pay because its currency or period is unclear, or its
-description is ambiguous. Cite the posting ID and exact pay text. A posting in pay
-already counts as a disclosure. Do not copy it into pay_disclosures. Exclude
+amount that cannot enter pay because its currency is unclear, it gives an
+unrecognized or ambiguous time basis, or its description is ambiguous. Cite
+the posting ID and exact pay text. A posting in pay already counts as a
+disclosure. Do not copy it into pay_disclosures. Exclude
 predicted pay, commission, bonuses, and phrases such as "competitive salary"
 that contain no amount. Return [] when there are no additional disclosures.
 Do not infer candidate supply, time to hire or market-wide rates from postings.
