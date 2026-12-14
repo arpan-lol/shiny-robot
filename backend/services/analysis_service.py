@@ -838,6 +838,7 @@ async def _stream_extraction(bound, messages, on_item: Callable[[object, set[str
 async def _extract(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
     on_skills: Callable[[list[Finding]], None] | None = None,
+    on_excluded: Callable[[dict[str, str]], None] | None = None,
     quota_retries: int = 0, batch_size: BatchSize | None = None,
 ) -> list[Extraction]:
     batch = {f"j{index}": job for index, job in enumerate(jobs)}
@@ -928,6 +929,8 @@ async def _extract(
                 if attempt < MAX_MODEL_RETRIES:
                     continue
                 raise AnalysisError("The model did not return usable posting evidence.") from error
+            if result.excluded_postings and on_excluded is not None:
+                on_excluded(result.excluded_postings)
             await trace_event("tool.result", result)
             if on_skills is not None:
                 on_skills(result.skills)
@@ -957,15 +960,16 @@ async def _extract(
     }
     return [
         *await _extract_available(model, jobs[:midpoint], left_context, on_skills=on_skills,
-                                  quota_retries=quota_retries, batch_size=batch_size),
+                                  on_excluded=on_excluded, quota_retries=quota_retries, batch_size=batch_size),
         *await _extract_available(model, jobs[midpoint:], context, on_skills=on_skills,
-                                  quota_retries=quota_retries, batch_size=batch_size),
+                                  on_excluded=on_excluded, quota_retries=quota_retries, batch_size=batch_size),
     ]
 
 
 async def _extract_available(
     model: BaseChatModel, jobs: list[dict], context: dict, *, partial_description: bool = False,
     on_skills: Callable[[list[Finding]], None] | None = None,
+    on_excluded: Callable[[dict[str, str]], None] | None = None,
     quota_retries: int = 0, batch_size: BatchSize | None = None,
 ) -> list[Extraction]:
     completed_skills: list[Finding] = []
@@ -978,7 +982,8 @@ async def _extract_available(
     try:
         return await _extract(
             model, jobs, context, partial_description=partial_description,
-            on_skills=collect_skills if on_skills is not None else None, quota_retries=quota_retries, batch_size=batch_size,
+            on_skills=collect_skills if on_skills is not None else None, on_excluded=on_excluded,
+            quota_retries=quota_retries, batch_size=batch_size,
         )
     except AnalysisUnavailable:
         raise
@@ -1739,7 +1744,7 @@ def public_analysis(
 
 async def analyse_postings(
     model: BaseChatModel, state: RetrievalState, *, on_summarizing: Callable[[], None] | None = None,
-    on_skill_event: Callable[[str, dict], None] | None = None,
+    on_event: Callable[[str, dict], None] | None = None,
 ) -> tuple[AnalysisBrief, list[dict]]:
     model = without_transport_retries(model)
     jobs = state["jobs"]
@@ -1761,15 +1766,15 @@ async def analyse_postings(
                     continue
                 citations[evidence.job_id] = None
                 last_added = evidence.job_id
-            if last_added is not None and on_skill_event is not None and not seed:
-                on_skill_event("skill", {
+            if last_added is not None and on_event is not None and not seed:
+                on_event("skill", {
                     "key": key, "label": label, "jobId": last_added, "postingCount": len(citations),
                 })
 
-    if on_skill_event is not None:
+    if on_event is not None:
         for extraction in previous:
             publish_skills(extraction.skills, seed=True)
-    on_skills = publish_skills if on_skill_event is not None else None
+    on_skills = publish_skills if on_event is not None else None
     context = {
         "keywords": state["search_keywords"],
         "role": state.get("request", {}).get("role") or state["search_keywords"],
@@ -1789,6 +1794,14 @@ async def analyse_postings(
     if saved_plan := state.get("search_plan"):
         plan = SearchPlan.model_validate(saved_plan)
         context["search_plan"] = {**saved_plan, "datedPostingsInWindow": plan.dated_postings_in_window(jobs)}
+    emitted_exclusions = {job_id for item in previous for job_id in item.excluded_postings}
+    def publish_exclusions(exclusions: dict[str, str]) -> None:
+        for job_id, reason in exclusions.items():
+            if job_id not in emitted_exclusions:
+                emitted_exclusions.add(job_id)
+                if on_event is not None:
+                    on_event("job_excluded", {"id": job_id, "reason": reason})
+
     new_extractions = []
     reviewed_postings = len(analysed_ids)
     batch_size = BatchSize()
@@ -1807,7 +1820,9 @@ async def analyse_postings(
                 "pay_observations": sum(len(item.pay) for item in earlier),
             },
         }
-        results = await _extract_available(model, batch, batch_context, on_skills=on_skills, batch_size=batch_size)
+        results = await _extract_available(
+            model, batch, batch_context, on_skills=on_skills, on_excluded=publish_exclusions, batch_size=batch_size,
+        )
         new_extractions.extend(results)
         unavailable = {job_id for result in results for job_id in result.failed_posting_ids}
         unavailable.update(job_id for result in results for job_id in result.excluded_postings)
@@ -1824,8 +1839,8 @@ async def analyse_postings(
     if on_summarizing is not None:
         on_summarizing()
     skills = _findings([finding for result in extractions for finding in result.skills], jobs, skills=True)
-    if on_skill_event is not None:
-        on_skill_event("skills", {"skills": [
+    if on_event is not None:
+        on_event("skills", {"skills": [
             {"key": " ".join(finding.label.casefold().split()), "label": finding.label,
              "jobId": finding.evidence[0].job_id, "postingCount": len(finding.evidence)}
             for finding in skills

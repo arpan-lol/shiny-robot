@@ -357,7 +357,7 @@ def _build_graph(model: BaseChatModel | None, providers: list[SearchProvider]):
                 on_summarizing=lambda: writer({
                     "activity": {"phase": "summarizing", "message": "Writing the market brief."},
                 }),
-                on_skill_event=lambda name, payload: writer({name: payload}),
+                on_event=lambda name, payload: writer({name: payload}),
             )
         except AnalysisError as error:
             await trace_event("analysis.error", error)
@@ -463,6 +463,8 @@ class RetrievalService:
                     if chunk["type"] == "custom":
                         if activity := chunk["data"].get("activity"):
                             yield "activity", activity
+                        elif "job_excluded" in chunk["data"]:
+                            yield "job_excluded", chunk["data"]["job_excluded"]
                         elif "skill" in chunk["data"]:
                             yield "skill", chunk["data"]["skill"]
                         elif "skills" in chunk["data"]:

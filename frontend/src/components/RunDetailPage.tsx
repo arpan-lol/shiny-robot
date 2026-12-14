@@ -74,6 +74,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
   const [loadingError, setLoadingError] = useState('');
   const [replaying, setReplaying] = useState(true);
   const lastEventId = useRef('');
+  const excludedPostingIdsRef = useRef(new Set<string>());
   const eventSource = useRef<EventSource | null>(null);
   const connectRef = useRef<(after?: string) => void>(() => undefined);
 
@@ -84,6 +85,7 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
     }
 
     let disposed = false;
+    excludedPostingIdsRef.current = new Set();
     const closeStream = () => {
       eventSource.current?.close();
       eventSource.current = null;
@@ -124,10 +126,16 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
       listen('market', (data) => update((current) => ({ ...current, title: (data as { title: string }).title })));
       listen('job', (data) => {
         const posting = toPosting({ type: 'job', data: data as Extract<RunStreamEvent, { type: 'job' }>['data'] });
+        if (excludedPostingIdsRef.current.has(posting.id)) return;
         update((current) => {
           const exists = current.postings.some(({ id }) => id === posting.id);
           return { ...current, postings: exists ? current.postings.map((item) => item.id === posting.id ? posting : item) : [posting, ...current.postings] };
         });
+      });
+      listen('job_excluded', (data) => {
+        const { id } = data as Extract<RunStreamEvent, { type: 'job_excluded' }>['data'];
+        excludedPostingIdsRef.current.add(id);
+        update((current) => ({ ...current, postings: current.postings.filter((posting) => posting.id !== id) }));
       });
       listen('skill', (data) => {
         const skill = data as RunDetailData['skills'][number];

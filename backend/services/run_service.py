@@ -268,7 +268,7 @@ class RunService:
                 outcome = payload
             elif event == "activity":
                 await self._append(run_id, event, payload, status=payload["phase"])
-            elif event in {"job", "skill", "skills"}:
+            elif event in {"job", "job_excluded", "skill", "skills"}:
                 await self._append(run_id, event, payload)
 
         if report is None or outcome.get("status") != "analysed":

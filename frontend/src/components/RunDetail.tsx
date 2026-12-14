@@ -515,6 +515,7 @@ function AnalysisReport({ analysis, postings, openPosting, hideCitations, toggle
 }
 
 export default function RunDetail({ run, onAnswer, replaying = false }: { run: RunDetailData; onAnswer?: (answer: string | Record<string, string>) => Promise<void> | void; replaying?: boolean }) {
+  const { postings } = run;
   const [selected, setSelected] = useState<{ id: string; quote?: string; findingId?: string } | null>(null);
   const [hideCitations, setHideCitations] = useState(false);
   const [gridOpen, setGridOpen] = useState(false);
@@ -539,6 +540,25 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   const knownSkillKeys = useRef(new Set(run.skills.map(({ key }) => key)));
   const pendingSkillKeys = useRef<string[]>([]);
   const skillRevealTimer = useRef<number | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const currentIds = new Set(postings.map(({ id }) => id));
+    pendingIds.current = pendingIds.current.filter((id) => currentIds.has(id));
+    const activeVisibleIds = new Set([...visibleIdsRef.current].filter((id) => currentIds.has(id)));
+    if (activeVisibleIds.size !== visibleIdsRef.current.size) syncVisibleIds(activeVisibleIds);
+    overflowReached.current = capacityRef.current > 0 && activeVisibleIds.size >= capacityRef.current;
+  }, [postings]);
+
+  useEffect(() => {
+    if (selected && !postings.some(({ id }) => id === selected.id)) {
+      setSelected(null);
+      setGridOpen(false);
+      setSourcePicker(null);
+    } else if (gridOpen && !(sourcePicker?.postings ?? postings).length) {
+      setGridOpen(false);
+      setSourcePicker(null);
+    }
+  }, [postings, selected, gridOpen, sourcePicker]);
 
   const motionInterval = () => {
     if (!workspaceRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
@@ -570,13 +590,13 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
   }, [run.postings.length > 0]);
 
   useEffect(() => {
-    const additions = run.postings.filter(({ id }) => !knownIds.current.has(id));
+    const additions = postings.filter(({ id }) => !knownIds.current.has(id));
     if (replaying) {
       if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current);
       revealTimer.current = undefined;
       pendingIds.current = [];
-      run.postings.forEach(({ id }) => knownIds.current.add(id));
-      const hydratedIds = new Set(run.postings.map(({ id }) => id));
+      postings.forEach(({ id }) => knownIds.current.add(id));
+      const hydratedIds = new Set(postings.map(({ id }) => id));
       syncVisibleIds(hydratedIds);
       overflowReached.current = capacityRef.current > 0 && hydratedIds.size >= capacityRef.current;
       return;
@@ -601,7 +621,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
       revealTimer.current = window.setTimeout(revealNext, motionInterval());
     };
     if (revealTimer.current === undefined) revealNext();
-  }, [run.postings, replaying]);
+  }, [postings, replaying]);
 
   useEffect(() => () => { if (revealTimer.current !== undefined) window.clearTimeout(revealTimer.current); }, []);
 
@@ -634,7 +654,7 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
 
   useEffect(() => () => { if (skillRevealTimer.current !== undefined) window.clearTimeout(skillRevealTimer.current); }, []);
 
-  const visiblePostings = run.postings.filter(({ id }) => visibleIds.has(id));
+  const visiblePostings = postings.filter(({ id }) => visibleIds.has(id));
   const cardWidth = 288;
   const gap = 12;
   const columns = queueWidth ? Math.max(1, Math.floor((queueWidth + gap) / (cardWidth + gap))) : 1;
@@ -719,21 +739,21 @@ export default function RunDetail({ run, onAnswer, replaying = false }: { run: R
 
     <section className="run-postings" aria-labelledby="run-postings-title">
       <div className="run-postings-heading"><div><h2 id="run-postings-title">Matching roles</h2></div></div>
-      {run.postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+      {postings.length ? <div className="posting-queue" ref={queueRef} aria-label="Matching job postings" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
         {queuePostings.map((posting) => <article className="posting-queue-card" id={`posting-${encodeURIComponent(posting.id)}`} key={posting.id}>
           <span className="posting-card-topline">{posting.source ?? 'Employer posting'}</span>
           <span className="posting-card-title">{renderHighlights(posting.title, highlightRanges(posting.title, posting.id, highlights))}</span>
           <PostingPreview posting={posting} highlights={highlights} />
           <button type="button" className="posting-card-employer" onClick={() => setSelected({ id: posting.id })} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></button>
         </article>)}
-        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${run.postings.length} matching roles`}>+{overflowCount}</button>}
+        {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${postings.length} matching roles`}>+{overflowCount}</button>}
       </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
       {run.skills.some(({ key }) => visibleSkillKeys.has(key)) && <ul className="skill-badges" aria-label="Observed skills">
         {run.skills.filter(({ key }) => visibleSkillKeys.has(key))
           .map((skill) => <SkillBadge key={skill.key} skill={skill} />)}
       </ul>}
     </section>
-    {run.analysis && <AnalysisReport analysis={run.analysis} postings={run.postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}
-    <PostingDialog postings={sourcePicker?.postings ?? run.postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id, quote: sourcePicker?.evidence?.find((item) => item.jobId === id)?.quote, findingId: sourcePicker?.target }); }} />
+    {run.analysis && <AnalysisReport analysis={run.analysis} postings={postings} openPosting={hideCitations ? undefined : (id, quote, target) => setSelected({ id, quote, findingId: target })} hideCitations={hideCitations} toggleCitations={() => setHideCitations((value) => !value)} onShowSources={(sources, label, evidence, target) => { setSelected(null); setSourcePicker({ postings: sources, label, evidence, target }); setGridOpen(true); }} />}
+    <PostingDialog postings={sourcePicker?.postings ?? postings} selectedId={selected?.id ?? null} selectedQuote={selected?.quote} selectedFinding={selected?.findingId} grid={gridOpen} gridTitle={sourcePicker ? `Sources for ${sourcePicker.label}` : 'Matching roles'} highlights={highlights} onClose={() => { setSelected(null); setGridOpen(false); setSourcePicker(null); }} onOpenPosting={(id) => { setGridOpen(false); setSelected({ id, quote: sourcePicker?.evidence?.find((item) => item.jobId === id)?.quote, findingId: sourcePicker?.target }); }} />
   </main>;
 }

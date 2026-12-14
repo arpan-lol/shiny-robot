@@ -121,7 +121,7 @@ Available to the model in **Analyse** for each batch. The model sees the search 
 }
 ```
 
-The model can exclude a posting for a clear role or seniority mismatch in the same call. Excluded ads stay in the raw run history and are left out of report totals and findings. Python maps `j0` back to the original job ID. An observation stays linked to its posting if the quote differs from the source text, and the browser highlights exact matches. Experience entries can carry minimum and maximum years, role level, whether the requirement applies to the whole role or a skill, and whether it is required or preferred.
+The model can exclude a posting for a clear role or seniority mismatch in the same call. A `job_excluded` event removes its card when the model call completes. Excluded ads stay in the raw run history and are left out of report totals and findings. Python maps `j0` back to the original job ID. An observation stays linked to its posting if the quote differs from the source text, and the browser highlights exact matches. Experience entries can carry minimum and maximum years, role level, whether the requirement applies to the whole role or a skill, and whether it is required or preferred.
 
 ### `record_hiring_outlook`
 

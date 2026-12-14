@@ -129,6 +129,9 @@ class RetrievalTargetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([payload["id"] for event, payload in search if event == "job"], ["junior", "senior"])
         thread_id = dict(search)["run"]["threadId"]
         events = [item async for item in service.stream(AnalyseRetrieval(threadId=UUID(thread_id), analyse=True))]
+        exclusion = ("job_excluded", {"id": "senior", "reason": "Senior role."})
+        self.assertIn(exclusion, events)
+        self.assertLess(events.index(exclusion), next(index for index, (name, _) in enumerate(events) if name == "analysis"))
         report = dict(events)["analysis"]
         self.assertEqual(model.assertions["constraints"]["seniority"], "entry, apprentice")
         self.assertEqual(report["excludedPostingIds"], ["senior"])
