@@ -123,6 +123,16 @@ class RunStore:
             """, (run_id, last_id)).fetchall()
         return [StoredEvent(**row) for row in rows]
 
+    def jobs_through(self, run_id: UUID, event_id: int) -> dict[str, dict]:
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT DISTINCT ON (payload->>'id') payload
+                FROM scout_run_events
+                WHERE run_id = %s AND event = 'job' AND id <= %s AND payload->>'id' IS NOT NULL
+                ORDER BY payload->>'id', id DESC
+            """, (run_id, event_id)).fetchall()
+        return {row["payload"]["id"]: row["payload"] for row in rows}
+
 
 def run_title(role: str | None, locations: list[str]) -> str:
     title = display_role(role) if role else "Hiring request"
@@ -311,3 +321,6 @@ class RunService:
             for item in batch:
                 last_id = item.id
                 yield item
+
+    async def jobs_through(self, run_id: UUID, event_id: int) -> dict[str, dict]:
+        return await asyncio.to_thread(self.store.jobs_through, run_id, event_id)

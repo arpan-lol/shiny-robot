@@ -13,7 +13,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from backend import public_errors
 from backend.controllers.retrieval_controller import SOURCE_LABELS, retrieval_controller
-from backend.services.analysis_service import public_analysis
+from backend.services.analysis_service import has_experience_distribution, public_analysis
 from backend.services.retrieval_service import RetrievalService
 from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore, display_run_title
 from backend.services.sse_service import server_sent_events
@@ -115,7 +115,10 @@ async def run_events(
                     payload = {**payload, "title": display_run_title(payload["title"])}
                 elif event.event == "analysis":
                     role, _, _ = known_run["title"].partition(" in ")
-                    payload = public_analysis(payload, role=role)
+                    saved_jobs = None
+                    if not has_experience_distribution(payload):
+                        saved_jobs = await runs.jobs_through(run_id, event.id)
+                    payload = public_analysis(payload, role=role, saved_jobs=saved_jobs)
                 yield ServerSentEvent(id=str(event.id), event=event.event, data=payload)
     except Exception as error:
         logger.error("Run event stream failed (%s)", type(error).__name__)

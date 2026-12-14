@@ -34,6 +34,7 @@ from backend.config import (
 )
 from backend.services.model_service import azure_response_headers, without_transport_retries
 from backend.services.employer_feeds import country_name
+from backend.services.experience_evidence import recover_requirements, supports_years
 from backend.services.prompts.extraction import EXTRACTION_INSTRUCTIONS
 from backend.services.prompts.outlook import OUTLOOK_INSTRUCTIONS
 from backend.services.trace_service import trace_event
@@ -45,6 +46,8 @@ from backend.types.retrieval import (
     EmployerDemand,
     EvidenceConfidence,
     ExperienceByRoleLevel,
+    ExperienceDistribution,
+    ExperienceMinimumGroup,
     Finding,
     HiringDifficulty,
     HiringOutlook,
@@ -99,9 +102,16 @@ class PayObservation(JobEvidence):
     days_per_week: PositiveFloat | None = None
 
 
+ExperienceScope = Literal["overall", "skill_specific"]
+ExperienceDemand = Literal["required", "preferred", "ambiguous"]
+
+
 class ExperienceObservation(JobEvidence):
-    level: NonBlank
+    level: NonBlank | None = None
     minimum_years: float = Field(ge=0, allow_inf_nan=False)
+    maximum_years: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    scope: ExperienceScope | None = None
+    demand: ExperienceDemand | None = None
 
 
 class Extraction(BaseModel):
@@ -136,8 +146,13 @@ class WorkArrangementArguments(BaseModel):
 
 
 class ExperienceArguments(EvidenceArguments):
-    level: str
+    model_config = ConfigDict(strict=True)
+
+    level: str | None
     minimum_years: float
+    maximum_years: float | None
+    scope: ExperienceScope
+    demand: ExperienceDemand
 
 
 class PayArguments(EvidenceArguments):
@@ -206,6 +221,18 @@ def _matches_source(evidence: JobEvidence, jobs: dict[str, dict]) -> bool:
     job = jobs.get(evidence.job_id)
     return bool(job and evidence.quote.strip() and any(
         evidence.quote in (job.get(field) or "") for field in ("title", "description")
+    ))
+
+
+def _verified_experience(item: ExperienceObservation, jobs: dict[str, dict]) -> bool:
+    job = jobs.get(item.job_id)
+    return bool(job and any(
+        supports_years(
+            source, item.quote, item.minimum_years, item.maximum_years,
+            required_overall=item.scope == "overall" and item.demand == "required",
+        )
+        for field in ("title", "description")
+        if item.quote in (source := job.get(field) or "")
     ))
 
 
@@ -411,7 +438,46 @@ def _findings(
     return sorted(result, key=lambda finding: (-len(finding.evidence), finding.label.casefold()))
 
 
-def _report_dimensions(extractions: list[Extraction], reviewed: dict[str, dict]) -> ReportDimensions | None:
+def _overall_experience(
+    extractions: list[Extraction], reviewed: dict[str, dict],
+) -> dict[str, ExperienceObservation]:
+    by_posting: dict[str, dict[float, ExperienceObservation]] = defaultdict(dict)
+    ambiguous_postings = set()
+    for batch in extractions:
+        for item in batch.experience_requirements:
+            if item.scope != "overall" or not _verified_experience(item, reviewed):
+                continue
+            if item.demand == "ambiguous":
+                ambiguous_postings.add(item.job_id)
+            elif item.demand == "required":
+                by_posting[item.job_id].setdefault(item.minimum_years, item)
+    return {
+        job_id: next(iter(minima.values()))
+        for job_id, minima in by_posting.items()
+        if len(minima) == 1 and job_id not in ambiguous_postings
+    }
+
+
+def _experience_distribution(
+    experience: dict[str, ExperienceObservation], reviewed_posting_count: int,
+) -> ExperienceDistribution:
+    evidence_by_minimum: dict[float, list[JobEvidence]] = defaultdict(list)
+    for item in experience.values():
+        evidence_by_minimum[item.minimum_years].append(JobEvidence(jobId=item.job_id, quote=item.quote))
+    return ExperienceDistribution(
+        reviewedPostingCount=reviewed_posting_count,
+        postingCount=len(experience),
+        medianMinimumYears=median([item.minimum_years for item in experience.values()]) if experience else None,
+        groups=[
+            ExperienceMinimumGroup(minimumYears=years, postingCount=len(evidence), evidence=evidence)
+            for years, evidence in sorted(evidence_by_minimum.items())
+        ],
+    )
+
+
+def _report_dimensions(
+    extractions: list[Extraction], reviewed: dict[str, dict], experience: dict[str, ExperienceObservation],
+) -> ReportDimensions:
     arrangements = _findings([item for batch in extractions for item in batch.work_arrangements], reviewed)
     category_counts = Counter(citation.job_id for finding in arrangements for citation in finding.evidence)
     for finding in arrangements:
@@ -441,24 +507,26 @@ def _report_dimensions(extractions: list[Extraction], reviewed: dict[str, dict])
             preferredEvidence=preferred_evidence,
         ))
     comparisons.sort(key=lambda row: (-row.required_posting_count, -row.preferred_posting_count, row.label.casefold()))
-    years_by_level: dict[str, dict[str, ExperienceObservation]] = defaultdict(dict)
-    for batch in extractions:
-        for item in batch.experience_requirements:
-            if item.job_id in reviewed:
-                years_by_level[item.level.casefold()].setdefault(item.job_id, item)
-    experience = []
-    for postings in years_by_level.values():
-        observations = list(postings.values())
+    by_level: dict[str, list[ExperienceObservation]] = defaultdict(list)
+    for observation in experience.values():
+        if observation.level:
+            by_level[observation.level.casefold()].append(observation)
+    level_summary = []
+    for observations in by_level.values():
         years = [item.minimum_years for item in observations]
-        experience.append(ExperienceByRoleLevel(
+        level_summary.append(ExperienceByRoleLevel(
             level=observations[0].level, postingCount=len(years),
             minimumYears=min(years), medianYears=median(years), maximumYears=max(years),
             evidence=[JobEvidence(jobId=item.job_id, quote=item.quote) for item in observations],
         ))
-    experience.sort(key=lambda item: (-item.posting_count, item.level.casefold()))
-    if not arrangements and not comparisons and not experience:
-        return None
-    return ReportDimensions(workArrangements=arrangements, qualifications=comparisons, experienceByRoleLevel=experience)
+    level_summary.sort(key=lambda item: (-item.posting_count, item.level.casefold()))
+    return ReportDimensions(
+        workArrangements=arrangements, qualifications=comparisons, experienceByRoleLevel=level_summary,
+        experienceDistribution=_experience_distribution(experience, sum(
+            job_id in experience or bool((job.get("description") or "").strip())
+            for job_id, job in reviewed.items()
+        )),
+    )
 
 
 def _salary(
@@ -680,13 +748,11 @@ def _verify_extraction(args: ExtractionArguments, batch: dict[str, dict]) -> Ext
     disclosures = []
     experience = []
     for candidate in args.experience_requirements:
-        if not isfinite(candidate.minimum_years):
-            continue
         try:
             observation = ExperienceObservation.model_validate(candidate.model_dump())
         except ValidationError:
             continue
-        if _matches_source(observation, batch) and _resolve_citation(observation, batch):
+        if _verified_experience(observation, batch) and _resolve_citation(observation, batch):
             experience.append(observation)
     for candidate in args.pay_disclosures:
         try:
@@ -931,7 +997,7 @@ async def _extract_available(
 
 def _combined_findings(
     context: dict, skills: list[ReportFinding], salary: SalaryBrief, jobs: dict[str, dict],
-    extractions: list[Extraction], failed_posting_ids: set[str], *, role: str,
+    experience_by_job: dict[str, ExperienceObservation], failed_posting_ids: set[str], *, role: str,
 ) -> dict:
     skill_signals = []
     for finding in skills:
@@ -964,11 +1030,6 @@ def _combined_findings(
             "example": JobEvidence(jobId=example.job_id, quote=example.quote).model_dump() if example else None,
         })
 
-    experience_by_job: dict[str, ExperienceObservation] = {}
-    for extraction in extractions:
-        for item in extraction.experience_requirements:
-            if item.job_id not in failed_posting_ids and _matches_source(item, jobs):
-                experience_by_job.setdefault(item.job_id, item)
     years = [item.minimum_years for item in experience_by_job.values()]
     example_experience = next(iter(experience_by_job.values()), None)
     return {
@@ -1345,6 +1406,21 @@ def _job_description(brief: AnalysisBrief, role: str, work_arrangement: str | No
     return "\n\n".join(sections)
 
 
+def _experience_markdown(distribution: ExperienceDistribution) -> list[str]:
+    lines = [
+        "### Advertised experience",
+        f"{distribution.posting_count} of {_postings(distribution.reviewed_posting_count)} "
+        "stated a minimum for overall required experience.",
+    ]
+    if distribution.median_minimum_years is not None:
+        lines.append(f"The median advertised minimum was {distribution.median_minimum_years:g} years.")
+        lines.extend(
+            f"- {group.minimum_years:g} years minimum in {_postings(group.posting_count)}."
+            for group in distribution.groups
+        )
+    return lines
+
+
 def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
     def source(evidence: JobEvidence) -> str:
         job = jobs[evidence.job_id]
@@ -1397,6 +1473,8 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
             sections.append(_distribution_text("Lower bound", group.lower_bound_distribution))
             sections.append(_distribution_text("Upper bound", group.upper_bound_distribution))
         sections.extend(source(evidence) for evidence in group.evidence)
+    if brief.report_dimensions and brief.report_dimensions.experience_distribution:
+        sections.extend(_experience_markdown(brief.report_dimensions.experience_distribution))
     if demand := brief.observed_demand:
         count = demand.employer_count
         employers = f"{count} identifiable {'employer' if count == 1 else 'employers'}"
@@ -1417,7 +1495,29 @@ def _markdown(brief: AnalysisBrief, jobs: dict[str, dict]) -> str:
     return "\n\n".join(sections) + "\n"
 
 
-def public_analysis(payload: dict, role: str | None = None) -> dict:
+def has_experience_distribution(payload: dict) -> bool:
+    return (payload.get("reportDimensions") or {}).get("experienceDistribution") is not None
+
+
+def _legacy_experience(report: AnalysisBrief, jobs: dict[str, dict]) -> ExperienceDistribution | None:
+    # Match the original report's sample before independently reviewing saved descriptions.
+    if len(jobs) != report.posting_count:
+        return None
+    reviewed = {job_id: job for job_id, job in jobs.items() if (job.get("description") or "").strip()}
+    observations = []
+    for job_id, job in reviewed.items():
+        for quote, minimum, maximum in recover_requirements(job["description"]):
+            observations.append(ExperienceObservation(
+                jobId=job_id, quote=quote, minimum_years=minimum, maximum_years=maximum,
+                scope="overall", demand="required",
+            ))
+    experience = _overall_experience([Extraction(skills=[], pay=[], experience_requirements=observations)], reviewed)
+    return _experience_distribution(experience, len(reviewed))
+
+
+def public_analysis(
+    payload: dict, role: str | None = None, *, saved_jobs: dict[str, dict] | None = None,
+) -> dict:
     public = {
         key: value for key, value in payload.items()
         if key not in {"runNotes", "broaderKeywords", "moreEvidenceReason", "hiringPatterns", "recommendations"}
@@ -1430,8 +1530,17 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
     perspective = public.get("marketPerspective")
     consultant = None
     pay_groups_changed = False
+    recovered_experience = None
     is_saved_format = report is not None and "annualObservations" not in (payload.get("salary") or {})
     if report is not None:
+        distribution = report.report_dimensions.experience_distribution if report.report_dimensions else None
+        if distribution is None and saved_jobs is not None:
+            recovered_experience = distribution = _legacy_experience(report, saved_jobs)
+        if distribution is not None:
+            dimensions = public.get("reportDimensions") or {"workArrangements": [], "qualifications": []}
+            public["reportDimensions"] = {
+                **dimensions, "experienceDistribution": distribution.model_dump(mode="json"),
+            }
         notes = report.run_notes
         title = role or (notes.keywords if notes else "")
         if not title and report.recommendations and report.recommendations.titles:
@@ -1512,6 +1621,10 @@ def public_analysis(payload: dict, role: str | None = None) -> dict:
             markdown = re.sub(r"(?ms)^### Advertised pay\n.*?(?=^#{2,3} |\Z)", saved_pay_section, markdown)
         if consultant and "## Insights" in markdown:
             markdown = markdown.replace("## Insights", "\n\n".join(_consultant_markdown(consultant)) + "\n\n## Insights", 1)
+        if recovered_experience is not None and "### Advertised experience\n" not in markdown:
+            experience_markdown = "\n\n".join(_experience_markdown(recovered_experience))
+            before, separator, after = markdown.partition("## Observed demand\n")
+            markdown = f"{before.rstrip()}\n\n{experience_markdown}\n\n{separator}{after}"
         public["markdown"] = markdown.rstrip() + "\n"
     return public
 
@@ -1638,9 +1751,11 @@ async def analyse_postings(
         suggestion = gap = None
         if not jobs.keys() - failed_posting_ids:
             raise AnalysisError("The model could not complete analysis on any of the retrieved postings.")
+    reviewed = {job_id: job for job_id, job in jobs.items() if job_id not in failed_posting_ids}
+    experience = _overall_experience(extractions, reviewed)
     if len(posting_batches) > 1:
         suggestion = gap = None
-        payload = _combined_findings(context, skills, salary, jobs, extractions, failed_posting_ids, role=role)
+        payload = _combined_findings(context, skills, salary, jobs, experience, failed_posting_ids, role=role)
         try:
             result = await _assess_outlook(model, payload, jobs)
         except AnalysisError:
@@ -1668,9 +1783,7 @@ async def analyse_postings(
         reviewedPostingCount=len(jobs) - len(failed_posting_ids),
         brief=_summary(role, notes, reviewed_count=len(jobs) - len(failed_posting_ids)),
         skills=skills,
-        reportDimensions=_report_dimensions(
-            extractions, {job_id: job for job_id, job in jobs.items() if job_id not in failed_posting_ids},
-        ),
+        reportDimensions=_report_dimensions(extractions, reviewed, experience),
         salary=salary,
         recommendations=_recommendations(jobs, skills, salary),
         runNotes=notes,

@@ -18,14 +18,20 @@ citations for the same label and use at most one citation per posting per label.
   or experience explicitly marked preferred, desirable or a plus. Use the same
   short label for the same qualification across both arrays. Cite the wording
   indicating whether it is required or preferred. Omit unclassified mentions.
-- experience_requirements contains one observation per posting when it explicitly
-  states a minimum number of years of overall relevant experience for the role.
-  Use the lower endpoint when the requirement is a range. Omit maximum-only,
-  preferred-only, and tool-specific years. Use the advertised title to identify
-  the role level independently of the stated years. Use the same short label for
-  equivalent titles, for example Senior, Staff, Lead, Principal, or Manager.
-  Use Unspecified when the title has no stated level. The quote must include the explicit
-  experience requirement.
+- experience_requirements contains advertised years of candidate experience.
+  Use scope "overall" for experience in the role or across the relevant
+  profession, and "skill_specific" for experience with a particular tool,
+  technology or narrower skill. Use demand "required" for minimum qualifications,
+  "preferred" for optional qualifications and "ambiguous" for conditional or
+  alternative pathways with no single overall minimum. Keep overall requirements
+  separate from narrower requirements, even when they appear together.
+  Set minimum_years to the lower advertised endpoint, and maximum_years to the
+  upper advertised endpoint for a range or null when there is none. Omit
+  maximum-only statements, dates, employer history and other durations.
+  Use the advertised title to identify the role level independently of years.
+  Use the same short label for equivalent titles, and null when the title has
+  no stated level. Include the language about scope, preference or alternatives
+  and the numeric endpoints in the verbatim quote.
 Return an empty array for any of these fields with no supported observations.
 Each quote must be copied verbatim from the title or the description of its jobId.
 Record employer-advertised pay with the quoted currency and period. Quote the

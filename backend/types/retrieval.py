@@ -265,12 +265,30 @@ class QualificationComparison(BaseModel):
     preferred_evidence: list[JobEvidence] = Field(alias="preferredEvidence")
 
 
+class ExperienceMinimumGroup(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    minimum_years: float = Field(alias="minimumYears")
+    posting_count: int = Field(alias="postingCount")
+    evidence: list[JobEvidence]
+
+
+class ExperienceDistribution(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    reviewed_posting_count: int = Field(alias="reviewedPostingCount")
+    posting_count: int = Field(alias="postingCount")
+    median_minimum_years: float | None = Field(default=None, alias="medianMinimumYears")
+    groups: list[ExperienceMinimumGroup]
+
+
 class ReportDimensions(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
     work_arrangements: list[ReportFinding] = Field(alias="workArrangements")
     qualifications: list[QualificationComparison]
     experience_by_role_level: list["ExperienceByRoleLevel"] = Field(default_factory=list, alias="experienceByRoleLevel")
+    experience_distribution: ExperienceDistribution | None = Field(default=None, alias="experienceDistribution")
 
 
 class ExperienceByRoleLevel(BaseModel):
