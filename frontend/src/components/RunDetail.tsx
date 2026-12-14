@@ -764,7 +764,7 @@ export default function RunDetail({ run, onAnswer, onStop, onResume, replaying =
           <button type="button" className="posting-card-employer" onClick={() => setSelected({ id: posting.id })} aria-haspopup="dialog" aria-label={`Open ${posting.title} at ${posting.employer}`}><EmployerMark posting={posting} /><span className="posting-card-employer-copy">{posting.employer}<small title={posting.location ?? undefined}>{posting.location}</small></span><svg className="posting-card-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></button>
         </article>)}
         {overflowCount > 0 && <button className="posting-queue-more" type="button" onClick={() => { setSelected(null); setGridOpen(true); }} aria-label={`Open all ${postings.length} matching roles`}>+{overflowCount}</button>}
-      </div> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
+      </div> : replaying ? <p className="run-postings-empty run-postings-loading" role="status"><span className="analysis-loader" aria-hidden="true" />Loading saved postings…</p> : run.status === 'completed' ? <p className="run-postings-empty">No matching postings</p> : null}
       {visibleSkills.length > 0 && <ul className="skill-badges" aria-label="Observed skills">
         {visibleSkills.map((skill) => <li className={`skill-badge${arrivingSkillKeys.has(skill.key) ? ' is-arriving' : ''}`} key={skill.key}>
           {skill.postingCount > 1 && <strong>{skill.postingCount}</strong>}<span>{skill.label}</span>

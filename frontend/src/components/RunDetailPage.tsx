@@ -220,6 +220,6 @@ export default function RunDetailPage({ runId: suppliedRunId }: { runId?: string
   }
 
   if (loadingError) return <StreamErrorPage message={loadingError} />;
-  if (!run) return <main className="run-workspace"><p className="run-loading" role="status">Loading run…</p></main>;
+  if (!run) return <main className="run-workspace"><p className="run-loading" role="status"><span className="analysis-loader" aria-hidden="true" />Loading run…</p></main>;
   return <RunDetail run={run} onAnswer={submitAnswer} onStop={stopCurrentRun} onResume={resumeCurrentRun} replaying={replaying} />;
 }
