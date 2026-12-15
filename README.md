@@ -4,27 +4,33 @@ Hiring teams need to know what comparable employers ask for, what they advertise
 
 ![Talent Market Scout homepage with the hiring request form and interactive location map](assets/homepage.png)
 
-**Enter a role and location.** Talent Market Scout reviews live job ads and gives you a cited brief on hiring demand, pay, and skills, plus a draft job description you can share!
+Talent Market Scout is a usable hiring research product. A recruiter can start with a role and a location, inspect the original job ads behind the findings, and hand a draft job description to HR. The dashboard brings advertised pay, experience requirements, skills in demand, and hiring outlook together in one run. [Open Talent Market Scout](https://j.arpantaneja.dev/)
 
 ## How the agent runs
 
 ![Architecture diagram showing Search, the Ask clarification loop, up to two Broaden attempts, and the handoff to Analyse](assets/architecture.png)
 
-**Graph and state.** Search uses the hiring request to choose a query and review the ads it finds. If the sources run out of pages and too few ads qualify, Broaden can try up to two related titles in the same market. The checkpoint carries the request, clarification answers, search plan, source cursors, deduplicated ads, and extracted evidence. After retrieval, the app invokes Analyse on the same thread. Python combines the evidence, calculates the statistics, and writes a Pydantic brief in JSON and Markdown.
+**Graph and state.** Search turns the hiring request into a plan. A conditional edge sends unclear requests to Ask and thin searches to Broaden. The checkpoint carries the request, clarification answers, search plan, source cursors, deduplicated ads, and extracted evidence. After retrieval, the app invokes Analyse on the same thread. Python combines the evidence, calculates the statistics, and writes a Pydantic brief in JSON and Markdown.
 
-**Pause and resume.** If Search needs more information, Ask calls `interrupt()` with the clarification fields. The browser sends the answers back with the same run ID, and `Command(resume=...)` resumes that checkpoint. Search then uses the answers to plan the query. Postgres preserves the run history and completed brief. An API restart interrupts an unfinished run because its checkpoint lives in memory.
+### Human in the loop
 
-**Failure handling.** If a source fails, the other enabled sources can keep searching. If a model response skips rows, the extractor retries those rows and splits a batch when it exceeds the context window. If sources or budget run out after some ads qualify, the brief uses the reviewed ads and states the shortfall once. If the outlook call cannot run, the rest of the brief remains available.
+If the role or market is unclear, the planner returns structured clarification fields and Ask calls `interrupt()`. The browser renders those fields, sends answers back with the same run ID, and the backend resumes that checkpoint with `Command(resume=...)`. Search uses the answers before requesting ads. During a search, the reviewer can pause new requests, resume the run, or ask the agent to finish the brief with the ads already reviewed.
 
-**Future work.** Fetch the next page while reviewing the current one to reduce idle time. Persist checkpoints so interrupted runs can resume after a restart.
+**Remember for future runs** saves currency, work arrangement, job sources, and the posting target in the Postgres-backed LangGraph Store for that browser. Explicit choices on a new run override saved defaults. Saved preferences expire 365 days after saving, and **Forget saved preferences** clears them from Settings.
 
-### Highlights
+### Ingestion adapts to what qualifies
 
-- **Search driven by relevant results.** The agent deduplicates results across sources, screens obvious mismatches from titles and locations, and broadens the title only when the current query runs out of pages and too few ads have passed review.
-- **Parallel extraction under a shared budget.** The app fetches from enabled sources concurrently and runs up to three extraction batches sized by token count within a round, adjusting to Azure quota and sharing one estimated $2 model budget per run.
-- **Live results and early finish.** The browser shows ads as pages arrive and removes rejected cards as review completes. The user can finish the brief with the evidence already collected.
-- **Citations.** Findings link back to the original ads, and Postgres stores run events and model traces so reviewers can inspect the evidence or replay saved ads without calling the job APIs again.
-- **Interactive dashboard.** Salary charts, an experience breakdown, and the skills employers ask for most, plus a hiring outlook and a job description ready to hand off.
+The search target measures distinct ads that pass review. Each round, the backend fetches enabled job sources concurrently and deduplicates incoming pages. A quick title and location review removes obvious mismatches. Full extraction then decides whether the remaining ads fit the requested role and seniority. The number that qualifies feeds back into the next search round. If a query runs out of pages before the target, the graph can try up to two related titles in the same market and keep the evidence already collected. This lets a broad query yield more candidates for review without letting duplicates or off-target ads fill the target.
+
+### Extraction stays tied to each ad
+
+The hardest part is keeping every posting accounted for when a batch partially fails. The extractor packs descriptions by token count and can run up to three calls in parallel within a round, subject to Azure quota and the shared estimated $2 model budget. Strict JSON returns one result per posting ID, with skills, pay, experience, and a decision on whether the ad qualifies. Python keeps usable rows, retries missing or ambiguous IDs, and splits a batch if it hits a context limit. Recurring canonical skill names carry into later batches to reduce duplicates. Each observation keeps its posting ID so the brief can link back to the original ad and highlight matching text.
+
+### Backend and live updates
+
+The Astro and React frontend starts a run through FastAPI. The backend runs LangGraph in a background task and uses server-sent events (SSE) to stream new ads, remove rejected cards, and update skill counts before the brief is ready. Postgres stores the event history, model traces, and final brief. On refresh, the browser replays saved events and then switches to live updates. The LangGraph checkpoint lives in memory, so an API restart interrupts an unfinished run.
+
+If a source fails, the other enabled sources can keep searching. If sources or budget run out after some ads qualify, the brief uses the reviewed ads and states the shortfall once. If the outlook call cannot run, the rest of the brief remains available.
 
 ## Screenshots
 ![Matching roles for electrical and embedded systems engineers in India, with evidence highlighted on the job cards](assets/matching-roles.png)
@@ -231,3 +237,13 @@ For the clarification path, enter **Engineer in India** as a hiring request. Whe
 
 - **Software Engineer in Delhi** went straight to search and reviewed 164 relevant ads. [Request](samples/software-engineer-delhi/request.md) · [Markdown](samples/software-engineer-delhi/brief.md) · [JSON](samples/software-engineer-delhi/brief.json)
 - **Electrical and Embedded Systems Engineer in India** paused to ask for the specialty and reviewed 58 relevant ads after resuming. [Request and answer](samples/electrical-and-embedded-systems-engineer-india/request.md) · [Markdown](samples/electrical-and-embedded-systems-engineer-india/brief.md) · [JSON](samples/electrical-and-embedded-systems-engineer-india/brief.json)
+
+## What's next
+
+- **Continue research from the brief.** Give the reviewer a button to say what still needs more evidence. Carry forward the approved scope and completed review, then search for new ads and return an updated brief.
+- **Reduce wait time between rounds.** Fetch the next page while the current page is being reviewed, with the existing spend controls.
+- **Resume after a restart.** Persist checkpoints so a paused or interrupted run can pick up where it left off.
+- **Measure search and extraction quality.** Replay saved postings to compare which sources contribute relevant ads and track evidence coverage, cost, and time to first finding.
+- **Voice input.** Make it quicker to speak a hiring request and answer follow-up questions. This is a lower priority than continuing research from the brief.
+
+i had planned both the Continue Research button and voice input, but ran out of time!
