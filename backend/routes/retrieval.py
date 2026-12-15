@@ -2,20 +2,22 @@
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from datetime import timedelta
 import logging
 import os
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend import public_errors
-from backend.config import DEFAULT_TARGET_POSTINGS
+from backend.config import DEFAULT_TARGET_POSTINGS, PREFERENCE_RETENTION_DAYS
 from backend.controllers.retrieval_controller import SOURCE_LABELS, retrieval_controller
 from backend.services.analysis_service import has_experience_distribution, public_analysis
+from backend.services.preference_store import PreferenceStore, RunPreferences
 from backend.services.retrieval_service import RetrievalService
 from backend.services.run_service import RunConflict, RunNotFound, RunService, RunStore, display_run_title
 from backend.services.sse_service import server_sent_events
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/runs")
 _runs: RunService | None = None
 Retrieval = Annotated[RetrievalService, Depends(retrieval_controller)]
+PREFERENCES_COOKIE = "scout_preferences"
 
 
 async def run_service(retrieval: Retrieval) -> RunService:
@@ -49,11 +52,49 @@ class StopRun(BaseModel):
     action: Literal["pause", "finish"]
 
 
+class StartRun(StartRetrieval):
+    remember_preferences: bool = Field(default=False, alias="rememberPreferences")
+
+
+def preferences_for(request: Request) -> tuple[PreferenceStore | None, UUID | None]:
+    store = getattr(request.app.state, "preference_store", None)
+    try:
+        browser = UUID(request.cookies.get(PREFERENCES_COOKIE, ""))
+    except ValueError:
+        browser = None
+    if browser is not None and browser.version != 4:
+        browser = None
+    return store, browser
+
+
 @router.post("", status_code=202)
-async def start_run(request: StartRetrieval, runs: Runs):
-    if request.sources is not None and (not request.sources or set(request.sources) - runs.retrieval.source_ids()):
+async def start_run(body: StartRun, request: Request, response: Response, runs: Runs):
+    available = runs.retrieval.source_ids()
+    intake = StartRetrieval.model_validate(body.model_dump(exclude_unset=True, exclude={"remember_preferences"}, by_alias=True))
+    store, browser = preferences_for(request)
+    try:
+        if store is not None and browser is not None and (saved := await store.get(browser)) is not None:
+            intake = saved.apply(intake, available)
+    except psycopg.Error as error:
+        if body.remember_preferences:
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE) from None
+        logger.warning("Could not load saved preferences (%s)", type(error).__name__)
+    if intake.sources is not None and (not intake.sources or set(intake.sources) - available):
         raise HTTPException(422, "Select at least one available job source.")
-    return {"id": await runs.start(request)}
+    if body.remember_preferences:
+        if store is None:
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE)
+        browser = browser or uuid4()
+        try:
+            await store.save(browser, RunPreferences.from_intake(intake))
+        except psycopg.Error:
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE) from None
+        local_http = request.url.scheme == "http" and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+        response.set_cookie(
+            PREFERENCES_COOKIE, str(browser), path="/api/runs", httponly=True, secure=not local_http,
+            samesite="strict", max_age=int(timedelta(days=PREFERENCE_RETENTION_DAYS).total_seconds()),
+        )
+    return {"id": await runs.start(intake)}
 
 
 @router.get("")
@@ -62,13 +103,36 @@ async def list_runs(runs: Runs):
 
 
 @router.get("/sources")
-async def list_sources(retrieval: Retrieval):
+async def list_sources(retrieval: Retrieval, request: Request, response: Response):
     available = retrieval.source_ids()
     enabled = retrieval.default_source_ids()
-    return {"defaultTargetPostings": DEFAULT_TARGET_POSTINGS, "sources": [
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
+    result = {"defaultTargetPostings": DEFAULT_TARGET_POSTINGS, "sources": [
         {"id": source, "label": label, "available": source in available, "enabled": source in enabled}
         for source, label in SOURCE_LABELS.items()
     ]}
+    store, browser = preferences_for(request)
+    if store is not None and browser is not None:
+        try:
+            if (preferences := await store.get(browser)) is not None:
+                result["preferences"] = preferences.model_dump(mode="json", by_alias=True)
+        except psycopg.Error as error:
+            logger.warning("Could not load saved preferences (%s)", type(error).__name__)
+    return result
+
+
+@router.delete("/preferences", status_code=204)
+async def forget_preferences(request: Request, response: Response):
+    store, browser = preferences_for(request)
+    if browser is not None:
+        if store is None:
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE)
+        try:
+            await store.forget(browser)
+        except psycopg.Error:
+            raise HTTPException(503, public_errors.SERVICE_UNAVAILABLE) from None
+    response.delete_cookie(PREFERENCES_COOKIE, path="/api/runs", httponly=True, samesite="strict")
 
 
 async def find_run(run_id: UUID, runs: Runs) -> dict:

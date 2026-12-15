@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { GeoLocation } from '../lib/geography';
 import type { ScoutIntake } from '../services/sse.service';
-import { listRuns, startRun, type RunSummary } from '../services/runs.service';
+import { forgetRunPreferences, listRuns, startRun, type RunSummary } from '../services/runs.service';
 import { LocationSearch, MarketMap } from './MarketMap';
 import RunHistory from './RunHistory';
 import CurrencyPicker from './CurrencyPicker';
 
 type ScoutSource = { id: string; label: string; available: boolean; enabled: boolean };
+type SearchPreferences = { currency?: string | null; workArrangement?: string | null; sources?: string[] | null; targetPostings?: number | null };
+type SearchSettings = { sources: ScoutSource[]; defaultTargetPostings: number; preferences?: SearchPreferences };
 const SOURCE_PREFS_KEY = 'talent-market-scout.scout.sources.v2';
 const TARGET_PREF_KEY = 'talent-market-scout.scout.targetPostings';
 
-async function loadSearchSettings(): Promise<{ sources: ScoutSource[]; defaultTargetPostings: number }> {
+async function loadSearchSettings(): Promise<SearchSettings> {
   const response = await fetch('/api/runs/sources');
   if (!response.ok) throw new Error('Search sources could not be loaded.');
   return response.json();
@@ -18,6 +20,10 @@ async function loadSearchSettings(): Promise<{ sources: ScoutSource[]; defaultTa
 
 function field(form: FormData, name: string) {
   return String(form.get(name) ?? '').trim() || undefined;
+}
+
+function sameSourceSet(left: string[], right: string[]) {
+  return left.slice().sort().join('|') === right.slice().sort().join('|');
 }
 
 export default function ScoutApp() {
@@ -36,33 +42,53 @@ export default function ScoutApp() {
   const [targetDraft, setTargetDraft] = useState<string>();
   const [sources, setSources] = useState<ScoutSource[]>([]);
   const [selectedSources, setSelectedSources] = useState<string[]>([]);
+  const [workArrangement, setWorkArrangement] = useState('');
+  const [currency, setCurrency] = useState('INR');
+  const [rememberPreferences, setRememberPreferences] = useState(false);
+  const [hasSavedPreferences, setHasSavedPreferences] = useState(false);
+  const [preferencesError, setPreferencesError] = useState('');
+  const [forgettingPreferences, setForgettingPreferences] = useState(false);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const [sourcesError, setSourcesError] = useState('');
   const historyToggle = useRef<HTMLButtonElement>(null);
   const historyClose = useRef<HTMLButtonElement>(null);
   const settingsToggle = useRef<HTMLButtonElement>(null);
   const settingsClose = useRef<HTMLButtonElement>(null);
+  const editedPreferences = useRef(new Set<string>());
   useEffect(() => {
-    try {
-      const savedTarget = Number(window.localStorage.getItem(TARGET_PREF_KEY));
-      if (Number.isSafeInteger(savedTarget) && savedTarget > 0) setTargetPostings(savedTarget);
-    } catch { /* use the server default */ }
     setReady(true);
     if (window.location.hash === '#runs') setHistoryOpen(true);
   }, []);
 
   useEffect(() => {
     let current = true;
-    loadSearchSettings().then(({ sources: items, defaultTargetPostings }) => {
+    loadSearchSettings().then(({ sources: items, defaultTargetPostings, preferences }) => {
       if (!current) return;
       setDefaultTargetPostings(defaultTargetPostings);
       setSources(items);
-      let stored: string[] | null = null;
-      try {
-        const value = window.localStorage.getItem(SOURCE_PREFS_KEY);
-        if (value) stored = JSON.parse(value) as string[];
-      } catch { /* use server defaults when saved preferences are unreadable */ }
-      setSelectedSources(stored ? stored.filter((id) => items.some((source) => source.id === id && source.available)) : items.filter((source) => source.available && source.enabled).map((source) => source.id));
+      const serverSaved = preferences !== undefined;
+      setHasSavedPreferences(serverSaved);
+      if (!editedPreferences.current.has('sources')) {
+        let stored: string[] | null = null;
+        if (!serverSaved) {
+          try {
+            const value = window.localStorage.getItem(SOURCE_PREFS_KEY);
+            if (value) stored = JSON.parse(value) as string[];
+          } catch { /* use server defaults when saved preferences are unreadable */ }
+        }
+        const preferred = serverSaved ? preferences.sources : stored;
+        const validPreferred = preferred?.filter((id) => items.some((source) => source.id === id && source.available));
+        setSelectedSources(validPreferred?.length ? validPreferred : items.filter((source) => source.available && source.enabled).map((source) => source.id));
+      }
+      if (!serverSaved) {
+        try {
+          const savedTarget = Number(window.localStorage.getItem(TARGET_PREF_KEY));
+          if (!editedPreferences.current.has('targetPostings') && Number.isSafeInteger(savedTarget) && savedTarget > 0) setTargetPostings(savedTarget);
+        } catch { /* use the server default */ }
+      }
+      if (serverSaved && !editedPreferences.current.has('currency')) setCurrency(preferences.currency || 'INR');
+      if (serverSaved && !editedPreferences.current.has('workArrangement')) setWorkArrangement(preferences.workArrangement || '');
+      if (serverSaved && !editedPreferences.current.has('targetPostings')) setTargetPostings(preferences.targetPostings ?? undefined);
       setSourcesLoaded(true);
     }).catch((cause: unknown) => {
       if (current) { setSourcesError(cause instanceof Error ? cause.message : 'Search sources could not be loaded.'); setSourcesLoaded(true); }
@@ -71,16 +97,36 @@ export default function ScoutApp() {
   }, []);
 
   function changeSources(ids: string[]) {
+    editedPreferences.current.add('sources');
     setSelectedSources(ids);
     try { window.localStorage.setItem(SOURCE_PREFS_KEY, JSON.stringify(ids)); } catch { /* preferences still apply for this session */ }
+  }
+
+  async function forgetPreferences() {
+    setForgettingPreferences(true);
+    setPreferencesError('');
+    try {
+      await forgetRunPreferences();
+      setHasSavedPreferences(false);
+      setRememberPreferences(false);
+      try {
+        window.localStorage.removeItem(SOURCE_PREFS_KEY);
+        window.localStorage.removeItem(TARGET_PREF_KEY);
+      } catch { /* current settings remain available for this session */ }
+    } catch (cause) {
+      setPreferencesError(cause instanceof Error ? cause.message : 'Saved preferences could not be forgotten. Try again.');
+    } finally {
+      setForgettingPreferences(false);
+    }
   }
 
   function saveSearchSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (targetDraft !== undefined) {
-      const target = Number(targetDraft);
+      const target = targetDraft.trim() ? Number(targetDraft) : defaultTargetPostings;
       if (!Number.isSafeInteger(target) || target < 1) return;
       setTargetPostings(target);
+      editedPreferences.current.add('targetPostings');
       try { window.localStorage.setItem(TARGET_PREF_KEY, String(target)); } catch { /* preference still applies for this session */ }
     }
     setSettingsOpen(false);
@@ -133,23 +179,25 @@ export default function ScoutApp() {
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (forgettingPreferences) return;
     const form = new FormData(event.currentTarget);
     const places = selectedLocations.map(({ id, name, region, country, kind }) => ({ id, name, region, country, kind }));
+    const defaultSources = sources.filter((source) => source.available && source.enabled).map((source) => source.id);
     const intake: ScoutIntake = {
       request: field(form, 'request'),
       role: field(form, 'role'),
       ...(places.length ? { places } : { location: locationQuery.trim() || undefined }),
       seniority: field(form, 'seniority'),
-      workArrangement: field(form, 'workArrangement'),
-      currency: field(form, 'currency'),
-      targetPostings,
-      ...(sourcesLoaded && sources.length && selectedSources.slice().sort().join('|') !== sources.filter((source) => source.available && source.enabled).map((source) => source.id).sort().join('|') ? { sources: selectedSources } : {}),
+      workArrangement: workArrangement || (rememberPreferences || editedPreferences.current.has('workArrangement') ? null : undefined),
+      currency,
+      targetPostings: targetPostings ?? (rememberPreferences ? defaultTargetPostings : undefined),
+      ...(sourcesLoaded && sources.length ? { sources: sameSourceSet(selectedSources, defaultSources) ? null : selectedSources } : {}),
     };
 
     setError(undefined);
     setActive(true);
     try {
-      const created = await startRun(intake);
+      const created = await startRun(intake, rememberPreferences);
       if (typeof created.id !== 'string' || !created.id) throw new Error('The scout did not receive a search ID.');
       window.location.assign(`/runs/${encodeURIComponent(created.id)}`);
     } catch (cause) {
@@ -188,18 +236,19 @@ export default function ScoutApp() {
                 disabled={!ready || active}
               />
               <fieldset className="intake-pair" aria-label="Search preferences">
-                <label>Work arrangement<select name="workArrangement" defaultValue="">
+                <label>Work arrangement<select name="workArrangement" value={workArrangement} onChange={(event) => { editedPreferences.current.add('workArrangement'); setWorkArrangement(event.currentTarget.value); }}>
                   <option value="">Any arrangement</option>
                   <option value="on-site">On-site</option>
                   <option value="hybrid">Hybrid</option>
                   <option value="remote">Remote</option>
                 </select></label>
-                <CurrencyPicker />
+                <CurrencyPicker value={currency} onChange={(value) => { editedPreferences.current.add('currency'); setCurrency(value); }} />
               </fieldset>
             </fieldset>
             <p className="intake-or">or singleton prompt</p>
             <label className="intake-request">Hiring request<textarea name="request" disabled={!ready || active} /></label>
-            <button type="submit" className="scout-primary intake-request-submit" disabled={!ready || active}>
+            <label className="remember-preferences"><input type="checkbox" checked={rememberPreferences} disabled={!ready || active} onChange={(event) => setRememberPreferences(event.currentTarget.checked)} />Remember for future runs</label>
+            <button type="submit" className="scout-primary intake-request-submit" disabled={!ready || !sourcesLoaded || active || forgettingPreferences}>
               {active && <span className="analysis-loader" aria-hidden="true" />}
               {active ? 'Starting analysis…' : 'Start analysis'}
             </button>
@@ -218,7 +267,7 @@ export default function ScoutApp() {
           <label>Target postings
             <input type="number" min={1} step={1} required={targetDraft !== undefined}
               value={targetDraft ?? targetPostings ?? defaultTargetPostings ?? ''}
-              onChange={(event) => setTargetDraft(event.currentTarget.value)} />
+              onChange={(event) => { editedPreferences.current.add('targetPostings'); setTargetDraft(event.currentTarget.value); }} />
           </label>
           {!sourcesLoaded && <p role="status">Loading sources…</p>}
           {sourcesError && <p className="run-inline-message run-inline-error" role="alert">{sourcesError}</p>}
@@ -227,12 +276,16 @@ export default function ScoutApp() {
               <span>{source.label}{!source.available && <small>Unavailable</small>}</span>
               <span className="scout-source-switch">
                 <input type="checkbox" role="switch" checked={selectedSources.includes(source.id)}
-                  disabled={!source.available || !sourcesLoaded}
-                  onChange={(event) => changeSources(event.currentTarget.checked ? [...selectedSources, source.id] : selectedSources.filter((id) => id !== source.id))} />
+                  disabled={!source.available || !sourcesLoaded || (selectedSources.includes(source.id) && selectedSources.length === 1)}
+                  onChange={(event) => {
+                    changeSources(event.currentTarget.checked ? [...selectedSources, source.id] : selectedSources.filter((id) => id !== source.id));
+                  }} />
                 <span className="scout-source-track" aria-hidden="true" />
               </span>
             </label>
           </li>)}</ul>
+          {preferencesError && <p className="run-inline-message run-inline-error" role="alert">{preferencesError}</p>}
+          {hasSavedPreferences && <button type="button" className="scout-secondary forget-preferences" disabled={forgettingPreferences} onClick={forgetPreferences}>{forgettingPreferences ? 'Forgetting…' : 'Forget saved preferences'}</button>}
           <button type="submit" className="scout-primary">Done</button>
         </form>
       </>}

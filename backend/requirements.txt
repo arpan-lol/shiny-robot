@@ -4,6 +4,7 @@ ijson
 langchain-core
 langchain-openai
 langgraph>=1.1
+langgraph-checkpoint-postgres>=3.3
 openai
 psycopg[binary]
 pydantic

@@ -3,10 +3,11 @@ import { currencyNames } from '../lib/currencies';
 
 const currencies = Object.entries(currencyNames);
 
-export default function CurrencyPicker() {
+export default function CurrencyPicker({ value, onChange }: { value?: string; onChange?: (currency: string) => void }) {
   const id = useId();
   const listId = `${id}-options`;
-  const [code, setCode] = useState('INR');
+  const [internalCode, setInternalCode] = useState('INR');
+  const code = value ?? internalCode;
   const [query, setQuery] = useState<string | null>(null);
   const [active, setActive] = useState(-1);
   const open = query !== null;
@@ -20,7 +21,8 @@ export default function CurrencyPicker() {
   }
 
   function choose(value: string) {
-    setCode(value);
+    if (onChange) onChange(value);
+    else setInternalCode(value);
     close();
   }
 

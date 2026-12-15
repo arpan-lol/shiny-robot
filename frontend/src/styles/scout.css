@@ -304,6 +304,8 @@ body {
 .scout label[hidden] {
   display: none;
 }
+.scout .remember-preferences { display: flex; align-items: center; gap: .55rem; font-size: .84rem; font-weight: 520; }
+.scout .remember-preferences input[type="checkbox"] { inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: var(--accent); }
 
 .scout :is(input:where(:not([type="checkbox"])), textarea, select) {
   display: block;

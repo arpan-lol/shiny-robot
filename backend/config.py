@@ -37,6 +37,7 @@ def analysis_input_token_limit(model_name: str) -> int:
     return min(budget, GPT5_INPUT_TOKENS) if gpt5 else budget
 
 DEFAULT_TARGET_POSTINGS = 200
+PREFERENCE_RETENTION_DAYS = 365
 MAX_EXPLORED_TARGET_MULTIPLIER = 5
 GPT5_REFERENCE_RUN_USD = 2.0
 GPT5_FINAL_PASS_USD = 0.05

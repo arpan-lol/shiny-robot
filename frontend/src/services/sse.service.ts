@@ -7,10 +7,10 @@ export interface ScoutIntake {
   country?: string;
   places?: Pick<GeoLocation, 'id' | 'name' | 'region' | 'country' | 'kind'>[];
   seniority?: string;
-  workArrangement?: string;
-  currency?: string;
-  sources?: string[];
-  targetPostings?: number;
+  workArrangement?: string | null;
+  currency?: string | null;
+  sources?: string[] | null;
+  targetPostings?: number | null;
 }
 
 export interface JobPosting {

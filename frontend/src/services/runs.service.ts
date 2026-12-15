@@ -36,10 +36,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   catch { throw new Error('The scout returned an unreadable response. Refresh the page to try again.'); }
 }
 
-export function startRun(intake: ScoutIntake) {
+export function startRun(intake: ScoutIntake, rememberPreferences = false) {
   return requestJson<{ id: string }>('/api/runs', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(intake),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...intake, rememberPreferences }),
   });
+}
+
+export async function forgetRunPreferences() {
+  let response: Response;
+  try {
+    response = await fetch('/api/runs/preferences', { method: 'DELETE' });
+  } catch {
+    throw new Error('Could not reach the scout. Check your connection and try again.');
+  }
+  if (!response.ok) throw new Error(response.status === 404
+    ? 'Saved preferences could not be found.'
+    : 'Saved preferences could not be forgotten. Try again.');
 }
 
 export function listRuns() {
